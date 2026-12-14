@@ -23,7 +23,7 @@ require (
 	github.com/testcontainers/testcontainers-go/modules/opensearch v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.45.0
 	github.com/tklauser/go-sysconf v0.4.0
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	modernc.org/sqlite v1.64.0
 )
