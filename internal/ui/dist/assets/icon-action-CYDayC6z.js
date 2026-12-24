@@ -1,0 +1,1 @@
+import{Yt as e,mr as i,n,r,t}from"./index-v_sNaJlt.js";var a=i();function o({label:i,onClick:o,disabled:s,children:c}){return a.jsxs(t,{children:[a.jsx(r,{render:a.jsx(e,{variant:`ghost`,size:`icon-sm`,"aria-label":i,disabled:s,onClick:o,children:c})}),a.jsx(n,{children:i})]})}export{o as t};
