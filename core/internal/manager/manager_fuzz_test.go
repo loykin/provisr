@@ -35,7 +35,7 @@ func FuzzManagerConcurrentOperations(f *testing.F) {
 		mgr := NewManager()
 		defer func() {
 			// Cleanup all processes
-			_ = mgr.StopAll("fuzz-cleanup", 200*time.Millisecond)
+			_ = mgr.StopAll("*", 200*time.Millisecond)
 		}()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -95,7 +95,7 @@ func FuzzManagerConcurrentOperations(f *testing.F) {
 		}
 
 		// Final cleanup
-		_ = mgr.StopAll("fuzz-cleanup", 200*time.Millisecond)
+		_ = mgr.StopAll("*", 200*time.Millisecond)
 	})
 }
 
@@ -120,7 +120,7 @@ func FuzzProcessSpecValidation(f *testing.F) {
 
 		spec := process.Spec{
 			Name:          name,
-			Command:       command,
+			Command:       safeFuzzCommand(command),
 			WorkDir:       workdir,
 			StartDuration: time.Duration(startDur%10000) * time.Millisecond,
 			Instances:     int(instances),
@@ -128,7 +128,7 @@ func FuzzProcessSpecValidation(f *testing.F) {
 
 		mgr := NewManager()
 		defer func() {
-			_ = mgr.StopAll("fuzz-cleanup", 200*time.Millisecond)
+			_ = mgr.StopAll("*", 200*time.Millisecond)
 		}()
 
 		// Test start - should handle invalid specs gracefully
@@ -182,7 +182,7 @@ func FuzzPatternMatching(f *testing.F) {
 
 		mgr := NewManager()
 		defer func() {
-			_ = mgr.StopAll("fuzz-cleanup", 100*time.Millisecond)
+			_ = mgr.StopAll("*", 100*time.Millisecond)
 		}()
 
 		// Create a test process if name is valid
@@ -216,6 +216,23 @@ func FuzzPatternMatching(f *testing.F) {
 	})
 }
 
+// safeFuzzCommand는 fuzz 입력을 미리 정해 둔 안전한 명령 중 하나로 바꾼다.
+// Manager는 Command를 실제로 실행하므로, 무작위 문자열을 그대로 넘기면 테스트를
+// 돌리는 머신(CI runner 포함)이 죽을 수 있다. 임의 문자열의 파싱은 명령을 실행하지
+// 않는 process.FuzzBuildCommand가 검사한다.
+func safeFuzzCommand(input string) string {
+	if strings.TrimSpace(input) == "" {
+		return input // 빈 명령은 실행 전에 Validate가 거부한다
+	}
+	commands := []string{
+		getTrueCommand(),
+		getSimpleTestCommand("test"),
+		getTestCommand("test", 1),
+		"provisr-fuzz-nonexistent-command", // 시작 실패 경로
+	}
+	return commands[len(input)%len(commands)]
+}
+
 // parseSpecs turns an input string into a slice of process.Spec for fuzzing scenarios.
 func parseSpecs(data string) []process.Spec {
 	parts := strings.Fields(data)
@@ -230,12 +247,10 @@ func parseSpecs(data string) []process.Spec {
 	if len(name) > 128 {
 		name = name[:128]
 	}
-	if len(cmd) > 1024 {
-		cmd = cmd[:1024]
-	}
 
 	// Build a few variations
 	specs := make([]process.Spec, 0, 3)
+	cmd = safeFuzzCommand(cmd)
 	base := process.Spec{Name: name, Command: cmd}
 	specs = append(specs, base)
 	if isValidName(name) {

@@ -68,14 +68,16 @@ jobs:
           go test ./core/internal/process -run=^$ -fuzz=FuzzParseExplicitShell -fuzztime=2m
 
           # core/internal/manager fuzz functions
+          # 프로세스 실행 타이밍 때문에 coverage가 매번 달라서, 기본 최소화(입력당 60초)를
+          # 그대로 두면 fuzzing 시간을 거의 다 써 버린다. 그래서 횟수를 제한한다.
           echo "Running fuzz on ./core/internal/manager (FuzzManagerConcurrentOperations)"
-          go test ./core/internal/manager -run=^$ -fuzz=FuzzManagerConcurrentOperations -fuzztime=5m
+          go test ./core/internal/manager -run=^$ -fuzz=FuzzManagerConcurrentOperations -fuzztime=5m -fuzzminimizetime=5x
 
           echo "Running fuzz on ./core/internal/manager (FuzzProcessSpecValidation)"
-          go test ./core/internal/manager -run=^$ -fuzz=FuzzProcessSpecValidation -fuzztime=2m
+          go test ./core/internal/manager -run=^$ -fuzz=FuzzProcessSpecValidation -fuzztime=2m -fuzzminimizetime=5x
 
           echo "Running fuzz on ./core/internal/manager (FuzzPatternMatching)"
-          go test ./core/internal/manager -run=^$ -fuzz=FuzzPatternMatching -fuzztime=2m
+          go test ./core/internal/manager -run=^$ -fuzz=FuzzPatternMatching -fuzztime=2m -fuzzminimizetime=5x
 
       - name: Build (sanity)
         run: go build ./...
