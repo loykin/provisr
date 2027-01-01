@@ -1,4 +1,4 @@
-# provisr
+# <img src="frontend/public/favicon.svg" alt="" width="32" height="32"> provisr
 
 ![CodeQL](https://github.com/loykin/provisr/actions/workflows/codeql.yml/badge.svg)
 [![Trivy](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/loykin/provisr/gh-pages/shields/trivy.json&cacheSeconds=60)](https://raw.githubusercontent.com/loykin/provisr/gh-pages/shields/trivy.json)
