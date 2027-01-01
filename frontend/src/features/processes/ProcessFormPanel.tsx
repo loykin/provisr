@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { LifecycleHookEditor, hasLifecycleHooks, validateLifecycleHooks } from '@/components/lifecycle-hook-editor'
 import type { LifecycleHooks } from '@/components/lifecycle-hooks'
 import { StackedFormField } from '@/components/stacked-form-field'
+import { commandText, parseCommand } from '@/lib/command'
 import { useProcesses, useProcessSpec, useUpdateProcess } from './queries'
 import type { ProcessSpec } from './types'
 
@@ -66,7 +67,7 @@ function optionalNumber(value: string): number | undefined {
 export function specToForm(spec: ProcessSpec): ProcessFormState {
   return {
     name: spec.name,
-    command: spec.command ?? (spec.args ?? []).join(' '),
+    command: commandText(spec),
     workDir: spec.work_dir ?? '',
     env: (spec.env ?? []).join('\n'),
     autoRestart: spec.auto_restart ?? false,
@@ -97,8 +98,6 @@ export function formToSpec(form: ProcessFormState, base?: ProcessSpec): ProcessS
     .map((line) => line.trim())
     .filter(Boolean)
   const instances = Number(form.instances)
-  const baseArgsCommand = base?.args && base.args.length > 0 ? base.args.join(' ') : undefined
-  const keepArgs = Boolean(baseArgsCommand && !base?.command && form.command === baseArgsCommand)
   let detectors: Array<Record<string, unknown>> | undefined
   if (form.detectors.trim()) {
     const parsed: unknown = JSON.parse(form.detectors)
@@ -109,8 +108,7 @@ export function formToSpec(form: ProcessFormState, base?: ProcessSpec): ProcessS
   return {
     ...base,
     name: form.name.trim(),
-    command: keepArgs ? undefined : form.command,
-    args: keepArgs ? base?.args : undefined,
+    ...parseCommand(form.command),
     work_dir: form.workDir.trim() || undefined,
     env: env.length > 0 ? env : undefined,
     auto_restart: form.autoRestart,
@@ -180,7 +178,7 @@ export function ProcessFormFields({
           required
         />
       </StackedFormField>
-      <StackedFormField label="Command" required>
+      <StackedFormField label="Command" required description='Run by the shell. Write a list such as ["sleep", "60"] to run it without one.'>
         <Input
 		  aria-label="Command"
           placeholder="e.g. /usr/bin/myapp --flag"

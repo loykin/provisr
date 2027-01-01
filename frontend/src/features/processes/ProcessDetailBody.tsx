@@ -3,6 +3,7 @@ import { LifecycleHookList, LifecycleHookSummary } from '@/components/lifecycle-
 import { DetailList, DetailRow, DetailSection, MonoValue } from '@/components/panel-detail'
 import { useProcessLogs, useProcessSpec } from './queries'
 import { renderAnsiLine } from '@/lib/ansi'
+import { commandText } from '@/lib/command'
 import type { ProcessStatus } from './types'
 import { ProcessObservability } from './ProcessObservability'
 
@@ -51,7 +52,7 @@ export function ProcessDetailBody({ name, status }: { name: string; status: Proc
           {spec && (
             <>
               <DetailRow label="Command">
-                <MonoValue>{spec.command || (spec.args ?? []).join(' ') || '-'}</MonoValue>
+                <MonoValue>{commandText(spec) || '-'}</MonoValue>
               </DetailRow>
               <DetailRow label="Working directory">
                 <MonoValue>{spec.work_dir || '-'}</MonoValue>

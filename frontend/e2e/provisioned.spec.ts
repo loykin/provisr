@@ -42,6 +42,33 @@ test('a process can be edited', async ({ page }) => {
   await expect(row.getByText('running')).toBeVisible()
 })
 
+// An entry with args has no command. Its list must be shown and saved as it is.
+const ARGS = ['sh', '-c', 'sleep 60', 'two words', '', '"quoted"']
+for (const [tab, edit, save, name, create, read, spec] of [
+  ['Processes', 'Edit process', 'Save & restart', 'args-process', 'register', 'processes/args-process/spec', { args: ARGS }],
+  ['Jobs', 'Edit job', 'Save & restart job', 'args-job', 'jobs', 'jobs/args-job', { args: ARGS }],
+  ['CronJobs', 'Edit cronjob', 'Save & restart schedule', 'args-cron', 'cronjobs', 'cronjobs/args-cron',
+    { schedule: '@every 1h', job_template: { name: 'args-cron', args: ARGS } }],
+] as const) {
+  test(`${tab}: args survive an edit`, async ({ page }) => {
+    const token = await page.evaluate(() => localStorage.getItem('provisr_token'))
+    const headers = { Authorization: `Bearer ${token}` }
+    const created = await page.request.post(`/api/${create}`, { headers, data: { name, ...spec } })
+    expect(created.ok(), await created.text()).toBeTruthy()
+
+    await page.getByRole('button', { name: tab, exact: true }).click()
+    await page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: edit }).click()
+    await expect(page.getByLabel('Command', { exact: true })).toHaveValue(JSON.stringify(ARGS).replaceAll('","', '", "'))
+    await page.getByLabel('Environment', { exact: true }).fill('CHANGED=1')
+    await page.getByRole('button', { name: save }).click()
+    await expect(page.getByRole('button', { name: save })).toHaveCount(0, { timeout: 15_000 })
+
+    const saved = await (await page.request.get(`/api/${read}`, { headers })).json()
+    const { command, args, env } = saved.job_template ?? saved
+    expect({ command, args, env }).toEqual({ command: '', args: ARGS, env: ['CHANGED=1'] })
+  })
+}
+
 for (const [tab, create, edit, fields] of [
   ['Jobs', 'Create Job', 'Edit job', { Name: 'e2e-job', Command: 'sleep 60' }],
   ['CronJobs', 'Create CronJob', 'Edit cronjob', { Name: 'e2e-cron', Schedule: '@every 1h', Command: 'true' }],

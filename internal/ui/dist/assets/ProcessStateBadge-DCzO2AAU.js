@@ -1,1 +1,0 @@
-import{t}from"./status-badge-Dp1A8wJQ.js";import{or as e}from"./index-Buww3xSd.js";var n=e();function r({state:e}){return n.jsx(t,{status:e})}export{r as t};

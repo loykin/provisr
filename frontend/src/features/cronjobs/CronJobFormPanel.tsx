@@ -10,6 +10,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { LifecycleHookEditor, hasLifecycleHooks, validateLifecycleHooks } from '@/components/lifecycle-hook-editor'
 import type { LifecycleHooks } from '@/components/lifecycle-hooks'
 import { StackedFormField } from '@/components/stacked-form-field'
+import { commandText, parseCommand } from '@/lib/command'
 import { useCronJob, useUpdateCronJob } from './queries'
 import type { CronJobSpec } from './types'
 
@@ -28,7 +29,7 @@ export function specToForm(spec: CronJobSpec): CronJobFormState {
   return {
     name: spec.name,
     schedule: spec.schedule,
-    command: spec.job_template.command ?? (spec.job_template.args ?? []).join(' '),
+    command: commandText(spec.job_template),
     workDir: spec.job_template.work_dir ?? '',
     env: (spec.job_template.env ?? []).join('\n'),
     concurrencyPolicy: (spec.concurrency_policy || 'Allow') as CronJobFormState['concurrencyPolicy'],
@@ -42,21 +43,13 @@ export function formToSpec(form: CronJobFormState, base?: CronJobSpec): CronJobS
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-  const baseArgsCommand =
-    base?.job_template.args && base.job_template.args.length > 0
-      ? base.job_template.args.join(' ')
-      : undefined
-  const keepArgs = Boolean(
-    baseArgsCommand && !base?.job_template.command && form.command === baseArgsCommand,
-  )
   return {
     ...base,
     name: form.name.trim(),
     schedule: form.schedule.trim(),
     job_template: {
       ...base?.job_template,
-      command: keepArgs ? undefined : form.command,
-      args: keepArgs ? base?.job_template.args : undefined,
+      ...parseCommand(form.command),
       work_dir: form.workDir.trim() || undefined,
       env: env.length > 0 ? env : undefined,
       lifecycle: hasLifecycleHooks(form.jobTemplateLifecycle) ? form.jobTemplateLifecycle : undefined,
@@ -126,7 +119,7 @@ export function CronJobFormFields({
       title="Job template"
       description="Command and environment used for every scheduled run."
     >
-      <StackedFormField label="Command" required>
+      <StackedFormField label="Command" required description='Run by the shell. Write a list such as ["sleep", "60"] to run it without one.'>
         <Input
 		  aria-label="Command"
           placeholder="e.g. /usr/bin/backup.sh"

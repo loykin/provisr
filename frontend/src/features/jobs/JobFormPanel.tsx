@@ -10,6 +10,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { LifecycleHookEditor, hasLifecycleHooks, validateLifecycleHooks } from '@/components/lifecycle-hook-editor'
 import type { LifecycleHooks } from '@/components/lifecycle-hooks'
 import { StackedFormField } from '@/components/stacked-form-field'
+import { commandText, parseCommand } from '@/lib/command'
 import { useJob, useUpdateJob } from './queries'
 import type { JobSpec } from './types'
 
@@ -28,7 +29,7 @@ export interface JobFormState {
 export function specToForm(spec: JobSpec): JobFormState {
   return {
     name: spec.name,
-    command: spec.command ?? (spec.args ?? []).join(' '),
+    command: commandText(spec),
     workDir: spec.work_dir ?? '',
     env: (spec.env ?? []).join('\n'),
     parallelism: spec.parallelism ? String(spec.parallelism) : '',
@@ -49,13 +50,10 @@ export function formToSpec(form: JobFormState, base?: JobSpec): JobSpec {
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-  const baseArgsCommand = base?.args && base.args.length > 0 ? base.args.join(' ') : undefined
-  const keepArgs = Boolean(baseArgsCommand && !base?.command && form.command === baseArgsCommand)
   return {
     ...base,
     name: form.name.trim(),
-    command: keepArgs ? undefined : form.command,
-    args: keepArgs ? base?.args : undefined,
+    ...parseCommand(form.command),
     work_dir: form.workDir.trim() || undefined,
     env: env.length > 0 ? env : undefined,
     parallelism: optionalPositiveInt(form.parallelism),
@@ -91,7 +89,7 @@ export function JobFormFields({
           required
         />
       </StackedFormField>
-      <StackedFormField label="Command" required>
+      <StackedFormField label="Command" required description='Run by the shell. Write a list such as ["sleep", "60"] to run it without one.'>
         <Input
 		  aria-label="Command"
           placeholder="e.g. /usr/bin/backup.sh"

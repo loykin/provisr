@@ -1,0 +1,1 @@
+import{or as e,v as t,y as n}from"./index-D7nLAPns.js";var r=e();function i({items:e}){return r.jsx(n,{left:r.jsx(t,{items:e})})}export{i as t};

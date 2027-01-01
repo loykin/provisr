@@ -3,7 +3,6 @@ import { useNavigate } from '@tanstack/react-router'
 import { DataBodyTemplate } from '@loykin/designkit'
 import { Button } from '@/components/ui/button'
 import { PageBreadcrumbTopBar } from '@/components/page-breadcrumb-topbar'
-import { ApiError } from '@/lib/api'
 import { JobFormFields, formToSpec, type JobFormState } from '@/features/jobs/JobFormPanel'
 import { validateLifecycleHooks } from '@/components/lifecycle-hook-editor'
 import { useCreateJob } from '@/features/jobs/queries'
@@ -42,7 +41,7 @@ export default function JobRegisterPage() {
       await create.mutateAsync(formToSpec(form))
       await navigate({ to: '/jobs' })
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to create job.')
+      setError(err instanceof Error ? err.message : 'Failed to create job.')
     }
   }
 

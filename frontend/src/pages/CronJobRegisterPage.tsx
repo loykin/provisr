@@ -3,7 +3,6 @@ import { useNavigate } from '@tanstack/react-router'
 import { DataBodyTemplate } from '@loykin/designkit'
 import { Button } from '@/components/ui/button'
 import { PageBreadcrumbTopBar } from '@/components/page-breadcrumb-topbar'
-import { ApiError } from '@/lib/api'
 import {
   CronJobFormFields,
   formToSpec,
@@ -45,7 +44,7 @@ export default function CronJobRegisterPage() {
       await create.mutateAsync(formToSpec(form))
       await navigate({ to: '/cronjobs' })
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to create cronjob.')
+      setError(err instanceof Error ? err.message : 'Failed to create cronjob.')
     }
   }
 

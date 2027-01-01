@@ -4,6 +4,7 @@ import { useSidePanel } from '@loykin/side-panel'
 import { Button } from '@/components/ui/button'
 import { LifecycleHookList, LifecycleHookSummary } from '@/components/lifecycle-hooks'
 import { DetailList, DetailRow, DetailSection, MonoValue } from '@/components/panel-detail'
+import { commandText } from '@/lib/command'
 import { JobActions } from './JobActions'
 import { JobStateBadge } from './JobStateBadge'
 import { useJob } from './queries'
@@ -14,10 +15,6 @@ function formatTime(value?: string): string {
 
 function formatNumber(value?: number): string {
   return typeof value === 'number' ? String(value) : '-'
-}
-
-function formatList(values?: string[]): string {
-  return values && values.length > 0 ? values.join(', ') : '-'
 }
 
 export function JobDetailPanel({ name }: { name: string }) {
@@ -60,7 +57,7 @@ export function JobDetailPanel({ name }: { name: string }) {
           <DetailRow label="Succeeded">{job.status.succeeded}</DetailRow>
           <DetailRow label="Failed">{job.status.failed}</DetailRow>
           <DetailRow label="Command">
-            <MonoValue>{job.command || formatList(job.args)}</MonoValue>
+            <MonoValue>{commandText(job) || '-'}</MonoValue>
           </DetailRow>
           <DetailRow label="Working directory">
             <MonoValue>{job.work_dir || '-'}</MonoValue>

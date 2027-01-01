@@ -4,6 +4,7 @@ import { useSidePanel } from '@loykin/side-panel'
 import { Button } from '@/components/ui/button'
 import { LifecycleHookList, LifecycleHookSummary } from '@/components/lifecycle-hooks'
 import { DetailList, DetailRow, DetailSection, MonoValue } from '@/components/panel-detail'
+import { commandText } from '@/lib/command'
 import { StatusBadge } from '@/components/status-badge'
 import { CronJobActions } from './CronJobActions'
 import { useCronJob, useCronJobHistory } from './queries'
@@ -14,10 +15,6 @@ function formatTime(value?: string): string {
 
 function formatNumber(value?: number): string {
   return typeof value === 'number' ? String(value) : '-'
-}
-
-function formatList(values?: string[]): string {
-  return values && values.length > 0 ? values.join(', ') : '-'
 }
 
 export function CronJobDetailPanel({ name }: { name: string }) {
@@ -70,7 +67,7 @@ export function CronJobDetailPanel({ name }: { name: string }) {
           <DetailRow label="Last successful">{formatTime(job.status.last_successful_time)}</DetailRow>
           <DetailRow label="Next run">{formatTime(job.next_schedule)}</DetailRow>
           <DetailRow label="Command">
-            <MonoValue>{job.job_template.command || formatList(job.job_template.args)}</MonoValue>
+            <MonoValue>{commandText(job.job_template) || '-'}</MonoValue>
           </DetailRow>
           <DetailRow label="Working directory">
             <MonoValue>{job.job_template.work_dir || '-'}</MonoValue>
