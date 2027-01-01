@@ -3,6 +3,7 @@ import { useSidePanel } from '@loykin/side-panel'
 import { IconAction } from '@/components/icon-action'
 import { useAuth } from '@/features/auth/context'
 import { canWriteWorkloads } from '@/features/auth/permissions'
+import { showError } from '@/lib/show-error'
 import { CronJobEditPanel } from './CronJobFormPanel'
 import { useDeleteCronJob, useResumeCronJob, useSuspendCronJob, useTriggerCronJob } from './queries'
 import type { CronJobInfo } from './types'
@@ -13,10 +14,6 @@ import type { CronJobInfo } from './types'
 // disabled here rather than left to fail silently on click. "Run now" stays
 // enabled: triggering doesn't rewrite the persisted definition.
 const PROVISIONED_HINT = 'Defined in the main config file — edit the config and restart the daemon to change this.'
-
-function showError(err: unknown, fallback: string) {
-  window.alert(err instanceof Error ? err.message : fallback)
-}
 
 // Mirror the server's cronjob:write policy; the server remains authoritative.
 export function CronJobActions({ job }: { job: CronJobInfo }) {

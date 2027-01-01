@@ -11,7 +11,7 @@ type OutlineColor = keyof typeof OUTLINE_STYLES
 const STATUS_COLOR: Record<string, OutlineColor> = {
   succeeded: 'green', success: 'green', completed: 'green', active: 'green',
   running: 'blue', starting: 'blue', started: 'blue',
-  stopping: 'amber', terminating: 'amber', degraded: 'amber',
+  stopping: 'amber', terminating: 'amber', degraded: 'amber', restarting: 'amber',
 }
 
 function normalizeStatus(status: string): string {

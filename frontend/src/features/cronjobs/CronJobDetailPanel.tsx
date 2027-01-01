@@ -78,7 +78,6 @@ export function CronJobDetailPanel({ name }: { name: string }) {
           <DetailRow label="Parallelism">{formatNumber(job.job_template.parallelism)}</DetailRow>
           <DetailRow label="Completions">{formatNumber(job.job_template.completions)}</DetailRow>
           <DetailRow label="Completion mode">{job.job_template.completion_mode || 'NonIndexed'}</DetailRow>
-          <DetailRow label="Restart policy">{job.job_template.restart_policy || 'Never'}</DetailRow>
           <DetailRow label="Backoff limit">{formatNumber(job.job_template.backoff_limit)}</DetailRow>
           <DetailRow label="Active deadline">
             {formatNumber(job.job_template.active_deadline_seconds)}

@@ -12,7 +12,7 @@
    own Sheet component (shadow-lg) so the docked panel reads as "lifted"
    the same way a modal sheet would, without changing its non-modal,
    resizable behavior. */
-.sp-panel {
+.side-panel-panel {
   border-radius: 0;
   background: var(--card);
   box-shadow:
@@ -20,11 +20,11 @@
     0 4px 6px -4px rgb(0 0 0 / 0.1);
 }
 
-.sp-panel-content {
+.side-panel-panel-content {
   background: var(--card);
 }
 
-.workload-search .fi-control {
+.workload-search .filter-input-control {
   padding-left: 2rem;
 }
 

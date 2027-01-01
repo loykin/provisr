@@ -3,6 +3,7 @@ import { useSidePanel } from '@loykin/side-panel'
 import { IconAction } from '@/components/icon-action'
 import { useAuth } from '@/features/auth/context'
 import { canWriteWorkloads } from '@/features/auth/permissions'
+import { showError } from '@/lib/show-error'
 import { JobEditPanel } from './JobFormPanel'
 import { useDeleteJob } from './queries'
 import type { JobInfo } from './types'
@@ -16,7 +17,7 @@ export function JobActions({ job }: { job: JobInfo }) {
 
   function handleDelete() {
     if (window.confirm(`Delete job "${job.name}"? This will stop active processes.`)) {
-      del.mutate(job.name)
+      del.mutate(job.name, { onError: (err) => showError(err, 'Failed to delete job.') })
     }
   }
 

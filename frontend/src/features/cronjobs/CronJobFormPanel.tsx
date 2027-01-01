@@ -3,13 +3,13 @@ import { useState } from 'react'
 import { X } from 'lucide-react'
 import { DataBodyTemplate, PanelTemplate } from '@loykin/designkit'
 import { useSidePanel } from '@loykin/side-panel'
+import { EditForm } from '@/components/edit-form'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { LifecycleHookEditor, hasLifecycleHooks, validateLifecycleHooks } from '@/components/lifecycle-hook-editor'
 import type { LifecycleHooks } from '@/components/lifecycle-hooks'
 import { StackedFormField } from '@/components/stacked-form-field'
-import { ApiError } from '@/lib/api'
 import { useCronJob, useUpdateCronJob } from './queries'
 import type { CronJobSpec } from './types'
 
@@ -187,46 +187,22 @@ export function CronJobFormFields({
 // Create lives on its own page (CronJobRegisterPage) rather than a side
 // panel — same rationale as ProcessRegisterPage.
 function CronJobEditForm({ spec }: { spec: CronJobSpec }) {
-  const { close } = useSidePanel()
   const [form, setForm] = useState(() => specToForm(spec))
-  const [error, setError] = useState<string | null>(null)
   const update = useUpdateCronJob()
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    setError(null)
-    if (!form.name.trim() || !form.schedule.trim() || !form.command.trim()) {
-      setError('Name, schedule, and command are required.')
-      return
-    }
-    const lifecycleError = validateLifecycleHooks(form.lifecycle) ?? validateLifecycleHooks(form.jobTemplateLifecycle)
-    if (lifecycleError) {
-      setError(lifecycleError)
-      return
-    }
-    try {
-      await update.mutateAsync(formToSpec(form, spec))
-      await close()
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to save cronjob.')
-    }
+  function validate() {
+    if (!form.name.trim() || !form.schedule.trim() || !form.command.trim()) return 'Name, schedule, and command are required.'
+    return validateLifecycleHooks(form.lifecycle) ?? validateLifecycleHooks(form.jobTemplateLifecycle)
   }
 
   return (
-    <form className="flex h-full flex-col" onSubmit={(e) => void handleSubmit(e)}>
-      <div className="flex-1 overflow-y-auto">
-        <CronJobFormFields mode="edit" form={form} setForm={setForm} />
-        {error && <p className="px-4 text-sm text-destructive">{error}</p>}
-      </div>
-      <div className="flex justify-end gap-2 border-t border-border p-4">
-        <Button type="button" variant="ghost" onClick={() => void close()}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={update.isPending}>
-          Save &amp; restart schedule
-        </Button>
-      </div>
-    </form>
+    <EditForm
+      saveLabel="Save &amp; restart schedule"
+      validate={validate}
+      onSave={() => update.mutateAsync(formToSpec(form, spec))}
+    >
+      <CronJobFormFields mode="edit" form={form} setForm={setForm} />
+    </EditForm>
   )
 }
 

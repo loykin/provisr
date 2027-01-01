@@ -15,7 +15,6 @@ const initialForm: JobFormState = {
   env: '',
   parallelism: '',
   completions: '',
-  restartPolicy: 'Never',
   backoffLimit: '',
   activeDeadlineSeconds: '',
   lifecycle: {},

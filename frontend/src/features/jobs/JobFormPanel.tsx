@@ -3,13 +3,13 @@ import { useState } from 'react'
 import { X } from 'lucide-react'
 import { DataBodyTemplate, PanelTemplate } from '@loykin/designkit'
 import { useSidePanel } from '@loykin/side-panel'
+import { EditForm } from '@/components/edit-form'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { LifecycleHookEditor, hasLifecycleHooks, validateLifecycleHooks } from '@/components/lifecycle-hook-editor'
 import type { LifecycleHooks } from '@/components/lifecycle-hooks'
 import { StackedFormField } from '@/components/stacked-form-field'
-import { ApiError } from '@/lib/api'
 import { useJob, useUpdateJob } from './queries'
 import type { JobSpec } from './types'
 
@@ -20,7 +20,6 @@ export interface JobFormState {
   env: string
   parallelism: string
   completions: string
-  restartPolicy: 'Never' | 'OnFailure'
   backoffLimit: string
   activeDeadlineSeconds: string
   lifecycle: LifecycleHooks
@@ -34,8 +33,7 @@ export function specToForm(spec: JobSpec): JobFormState {
     env: (spec.env ?? []).join('\n'),
     parallelism: spec.parallelism ? String(spec.parallelism) : '',
     completions: spec.completions ? String(spec.completions) : '',
-    restartPolicy: spec.restart_policy === 'OnFailure' ? 'OnFailure' : 'Never',
-    backoffLimit: spec.backoff_limit ? String(spec.backoff_limit) : '',
+    backoffLimit: spec.backoff_limit === undefined ? '' : String(spec.backoff_limit),
     activeDeadlineSeconds: spec.active_deadline_seconds ? String(spec.active_deadline_seconds) : '',
     lifecycle: spec.lifecycle ?? {},
   }
@@ -62,8 +60,7 @@ export function formToSpec(form: JobFormState, base?: JobSpec): JobSpec {
     env: env.length > 0 ? env : undefined,
     parallelism: optionalPositiveInt(form.parallelism),
     completions: optionalPositiveInt(form.completions),
-    restart_policy: form.restartPolicy,
-    backoff_limit: optionalPositiveInt(form.backoffLimit),
+    backoff_limit: form.backoffLimit.trim() === '0' ? 0 : optionalPositiveInt(form.backoffLimit),
     active_deadline_seconds: optionalPositiveInt(form.activeDeadlineSeconds),
     lifecycle: hasLifecycleHooks(form.lifecycle) ? form.lifecycle : undefined,
   }
@@ -146,20 +143,7 @@ export function JobFormFields({
           onChange={(e) => setForm((f) => ({ ...f, completions: e.target.value }))}
         />
       </StackedFormField>
-      <StackedFormField label="Restart policy">
-        <select
-		  aria-label="Restart policy"
-          className="h-8 w-full rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30"
-          value={form.restartPolicy}
-          onChange={(e) =>
-            setForm((f) => ({ ...f, restartPolicy: e.target.value as JobFormState['restartPolicy'] }))
-          }
-        >
-          <option value="Never">Never</option>
-          <option value="OnFailure">OnFailure</option>
-        </select>
-      </StackedFormField>
-      <StackedFormField label="Backoff limit">
+      <StackedFormField label="Backoff limit" description="How often failed runs are tried again; 0 for never">
         <Input
 		  aria-label="Backoff limit"
           type="number"
@@ -199,46 +183,22 @@ export function JobFormFields({
 }
 
 function JobEditForm({ spec }: { spec: JobSpec }) {
-  const { close } = useSidePanel()
   const [form, setForm] = useState(() => specToForm(spec))
-  const [error, setError] = useState<string | null>(null)
   const update = useUpdateJob()
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    setError(null)
-    if (!form.name.trim() || !form.command.trim()) {
-      setError('Name and command are required.')
-      return
-    }
-    const lifecycleError = validateLifecycleHooks(form.lifecycle)
-    if (lifecycleError) {
-      setError(lifecycleError)
-      return
-    }
-    try {
-      await update.mutateAsync(formToSpec(form, spec))
-      await close()
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Failed to save job.')
-    }
+  function validate() {
+    if (!form.name.trim() || !form.command.trim()) return 'Name and command are required.'
+    return validateLifecycleHooks(form.lifecycle)
   }
 
   return (
-    <form className="flex h-full flex-col" onSubmit={(e) => void handleSubmit(e)}>
-      <div className="flex-1 overflow-y-auto">
-        <JobFormFields mode="edit" form={form} setForm={setForm} />
-        {error && <p className="px-4 text-sm text-destructive">{error}</p>}
-      </div>
-      <div className="flex justify-end gap-2 border-t border-border p-4">
-        <Button type="button" variant="ghost" onClick={() => void close()}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={update.isPending}>
-          Save &amp; restart job
-        </Button>
-      </div>
-    </form>
+    <EditForm
+      saveLabel="Save &amp; restart job"
+      validate={validate}
+      onSave={() => update.mutateAsync(formToSpec(form, spec))}
+    >
+      <JobFormFields mode="edit" form={form} setForm={setForm} />
+    </EditForm>
   )
 }
 

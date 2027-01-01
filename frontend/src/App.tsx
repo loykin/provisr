@@ -126,7 +126,7 @@ function RoutedContent() {
         <AppSidebar />
         <SidebarRail />
       </Sidebar>
-      <SidebarInset>
+      <SidebarInset className="min-w-0">
         <div className="flex h-full flex-col overflow-hidden">
           <div className="shrink-0 border-b p-2 md:hidden">
             <SidebarTrigger />

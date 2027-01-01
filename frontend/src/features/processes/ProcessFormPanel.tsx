@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { X } from 'lucide-react'
 import { DataBodyTemplate, PanelTemplate } from '@loykin/designkit'
 import { useSidePanel } from '@loykin/side-panel'
+import { EditForm } from '@/components/edit-form'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -339,46 +340,22 @@ export function ProcessFormFields({
 // panel — creating a new process is a primary navigation action, not a
 // quick contextual edit.
 function ProcessEditForm({ spec }: { spec: ProcessSpec }) {
-  const { close } = useSidePanel()
   const [form, setForm] = useState(() => specToForm(spec))
-  const [error, setError] = useState<string | null>(null)
   const update = useUpdateProcess()
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault()
-    setError(null)
-    if (!form.name.trim() || !form.command.trim()) {
-      setError('Name and command are required.')
-      return
-    }
-    const lifecycleError = validateLifecycleHooks(form.lifecycle)
-    if (lifecycleError) {
-      setError(lifecycleError)
-      return
-    }
-    try {
-      await update.mutateAsync(formToSpec(form, spec))
-      await close()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save process.')
-    }
+  function validate() {
+    if (!form.name.trim() || !form.command.trim()) return 'Name and command are required.'
+    return validateLifecycleHooks(form.lifecycle)
   }
 
   return (
-    <form className="flex h-full flex-col" onSubmit={(e) => void handleSubmit(e)}>
-      <div className="flex-1 overflow-y-auto">
-        <ProcessFormFields mode="edit" form={form} setForm={setForm} />
-        {error && <p className="px-4 text-sm text-destructive">{error}</p>}
-      </div>
-      <div className="flex justify-end gap-2 border-t border-border p-4">
-        <Button type="button" variant="ghost" onClick={() => void close()}>
-          Cancel
-        </Button>
-        <Button type="submit" disabled={update.isPending}>
-          Save &amp; restart
-        </Button>
-      </div>
-    </form>
+    <EditForm
+      saveLabel="Save &amp; restart"
+      validate={validate}
+      onSave={() => update.mutateAsync(formToSpec(form, spec))}
+    >
+      <ProcessFormFields mode="edit" form={form} setForm={setForm} />
+    </EditForm>
   )
 }
 

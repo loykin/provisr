@@ -68,7 +68,6 @@ export function JobDetailPanel({ name }: { name: string }) {
           <DetailRow label="Parallelism">{formatNumber(job.parallelism)}</DetailRow>
           <DetailRow label="Completions">{formatNumber(job.completions)}</DetailRow>
           <DetailRow label="Completion mode">{job.completion_mode || 'NonIndexed'}</DetailRow>
-          <DetailRow label="Restart policy">{job.restart_policy || 'Never'}</DetailRow>
           <DetailRow label="Backoff limit">{formatNumber(job.backoff_limit)}</DetailRow>
           <DetailRow label="Active deadline">{formatNumber(job.active_deadline_seconds)}</DetailRow>
           <DetailRow label="TTL after finished">{formatNumber(job.ttl_seconds_after_finished)}</DetailRow>

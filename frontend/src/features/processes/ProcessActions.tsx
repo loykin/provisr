@@ -1,8 +1,10 @@
+import { useRef } from 'react'
 import { Pencil, Play, Square, Trash2 } from 'lucide-react'
 import { useSidePanel } from '@loykin/side-panel'
 import { IconAction } from '@/components/icon-action'
 import { useAuth } from '@/features/auth/context'
 import { canWriteWorkloads } from '@/features/auth/permissions'
+import { showError } from '@/lib/show-error'
 import { ProcessEditPanel } from './ProcessFormPanel'
 import { useStartProcess, useStopProcess, useUnregisterProcess } from './queries'
 import type { ProcessStatus } from './types'
@@ -21,29 +23,47 @@ export function ProcessActions({ status, onUnregistered }: { status: ProcessStat
   const start = useStartProcess()
   const stop = useStopProcess()
   const unregister = useUnregisterProcess()
+  const startCut = useRef(false)
 
   if (!canWriteWorkloads(user)) return null
 
-  const pending = start.isPending || stop.isPending || unregister.isPending
+  // Starting may take long and can be cut short, so it does not block Stop.
+  const ending = stop.isPending || unregister.isPending
+  const pending = start.isPending || ending
   const locked = status.provisioned === true
+
+  function handleStart() {
+    startCut.current = false
+    start.mutate(status.name, {
+      onError: (err) => {
+        // Stopping it is what made this start fail.
+        if (!startCut.current) showError(err, 'Failed to start process.')
+      },
+    })
+  }
+
+  function handleStop() {
+    startCut.current = true
+    stop.mutate(status.name, { onError: (err) => showError(err, 'Failed to stop process.') })
+  }
 
   function handleUnregister() {
     if (window.confirm(`Unregister process "${status.name}" and its instance set? Its persisted program file will also be removed.`)) {
       unregister.mutate(status.name, {
         onSuccess: onUnregistered,
-        onError: (err) => window.alert(err instanceof Error ? err.message : 'Failed to unregister process.'),
+        onError: (err) => showError(err, 'Failed to unregister process.'),
       })
     }
   }
 
   return (
     <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-      {status.running ? (
-        <IconAction label="Stop process" disabled={pending} onClick={() => stop.mutate(status.name)}>
+      {status.state !== 'stopped' ? (
+        <IconAction label="Stop process" disabled={ending} onClick={handleStop}>
           <Square className="h-3.5 w-3.5" />
         </IconAction>
       ) : (
-        <IconAction label="Start process" disabled={pending} onClick={() => start.mutate(status.name)}>
+        <IconAction label="Start process" disabled={pending} onClick={handleStart}>
           <Play className="h-3.5 w-3.5" />
         </IconAction>
       )}

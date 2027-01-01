@@ -8,7 +8,8 @@ export interface ProcessStatus {
   stopped_at: string
   detected_by: string
   restarts: number
-  state: string
+  // Everything but 'stopped' can be stopped.
+  state: 'stopped' | 'starting' | 'running' | 'stopping' | 'restarting'
   groups?: string[]
   // Declared in the main config file's [[processes]] array. The API
   // refuses to update/unregister these — only start/stop are allowed.
