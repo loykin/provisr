@@ -211,7 +211,7 @@ func TestCronJob_StartingDeadline(t *testing.T) {
 }
 
 func TestCronJob_HistoryTellsTheTruth(t *testing.T) {
-	r := &fakeRunner{run: func(_ context.Context, n int) (job.JobStatus, error) {
+	r := &fakeRunner{run: func(ctx context.Context, n int) (job.JobStatus, error) {
 		switch n {
 		case 0: // one of two completions, then failed
 			return job.JobStatus{Phase: job.JobPhaseFailed, Succeeded: 1, Conditions: []job.Condition{
@@ -220,7 +220,7 @@ func TestCronJob_HistoryTellsTheTruth(t *testing.T) {
 		case 1:
 			return job.JobStatus{}, errors.New("name is taken")
 		default:
-			return succeed(nil, n)
+			return succeed(ctx, n)
 		}
 	}}
 	spec := specWith("@every 1h", "")
