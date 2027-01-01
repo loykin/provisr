@@ -9,7 +9,8 @@ import {
   useNavigate,
   useRouterState,
 } from '@tanstack/react-router'
-import { Boxes, History, Settings, Users } from 'lucide-react'
+import { Boxes, History, Settings, Users, Moon, Sun } from 'lucide-react'
+import { setDarkMode, useDarkMode, useTheme } from '@/lib/theme'
 import { AuthProvider, useAuth } from '@/features/auth/context'
 import { Button } from '@/components/ui/button'
 import {
@@ -52,6 +53,7 @@ const navItems = [
 ]
 
 function AppSidebar() {
+  const dark = useDarkMode()
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const navigate = useNavigate()
   const { user, authEnabled, logout } = useAuth()
@@ -87,6 +89,12 @@ function AppSidebar() {
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton aria-pressed={dark} onClick={() => setDarkMode(!dark)}>
+              {dark ? <Moon /> : <Sun />}
+              <span>Dark mode</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
           <SidebarMenuItem className="flex items-center justify-between px-2 py-1 text-sm">
             <span className="text-muted-foreground">
               {authEnabled ? user?.username : 'auth disabled'}
@@ -141,6 +149,7 @@ function RoutedContent() {
 }
 
 function AppLayout() {
+  useTheme()
   return (
     <AuthProvider>
       <TooltipProvider>

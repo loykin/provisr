@@ -32,33 +32,24 @@
 
 :root {
   color-scheme: light;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+}
+
+/* All colors are DesignKit's, with the primary hue of lib/theme.ts. Its dark
+   surfaces are close to black; these are the same steps, each 0.06 lighter, as in
+   piper. In no layer, so they win over the theme DesignKit writes into the page. */
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.239 0.0041 286);
+  --card: oklch(0.273 0.0042 264);
+  --popover: oklch(0.312 0.0058 271);
+  --secondary: oklch(0.312 0.0058 271);
+  --muted: oklch(0.312 0.0058 271);
+  --accent: oklch(0.343 0.0070 248);
+  --border: oklch(0.407 0.0103 254);
+  --input: oklch(0.459 0.0121 253);
+  --sidebar: var(--card);
+  --sidebar-accent: var(--accent);
+  --sidebar-border: var(--border);
 }
 
 @layer base {
