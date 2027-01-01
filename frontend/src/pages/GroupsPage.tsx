@@ -25,6 +25,7 @@ function GroupsGrid() {
             columns={groupColumns}
             getRowId={(row) => row.name}
             initialSorting={[{ id: 'name', desc: false }]}
+            initialPinning={{ start: [], end: ['actions'] }}
             globalFilter={globalFilter}
             onGlobalFilterChange={setGlobalFilter}
             searchableColumns={['name', 'state', 'members']}

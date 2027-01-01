@@ -17,6 +17,7 @@ function UsersGrid() {
       columns={userColumns}
       getRowId={(row) => row.id}
       initialSorting={[{ id: 'username', desc: false }]}
+      initialPinning={{ start: [], end: ['actions'] }}
       onRowClick={(row) => void navigate({ to: '/users/$id/edit', params: { id: row.id } })}
       classNames={{ root: 'shrink-0' }}
     />

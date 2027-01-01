@@ -11,9 +11,9 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Processes' })).toBeVisible()
 })
 
-test('a process declared in [[processes]] shows the config badge and locks edit/unregister', async ({ page }) => {
+test('a process declared in [[processes]] is marked as from the config file and locks edit/unregister', async ({ page }) => {
   const row = page.getByRole('row').filter({ hasText: INLINE_PROCESS_NAME })
-  await expect(row.getByText('config', { exact: true })).toBeVisible()
+  await expect(row.getByText('config file', { exact: true })).toBeVisible()
 
   const lockedButtons = row.getByRole('button', { name: LOCKED_HINT })
   await expect(lockedButtons).toHaveCount(2) // Edit + Unregister
@@ -22,9 +22,9 @@ test('a process declared in [[processes]] shows the config badge and locks edit/
   }
 })
 
-test('a process registered through the API has no badge and stays fully editable', async ({ page }) => {
+test('a process registered through the API is not marked and stays fully editable', async ({ page }) => {
   const row = page.getByRole('row').filter({ hasText: API_PROCESS_NAME })
-  await expect(row.getByText('config', { exact: true })).toHaveCount(0)
+  await expect(row.getByText('config file', { exact: true })).toHaveCount(0)
 
   await expect(row.getByRole('button', { name: 'Edit process' })).toBeEnabled()
   await expect(row.getByRole('button', { name: 'Unregister process' })).toBeEnabled()

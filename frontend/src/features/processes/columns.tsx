@@ -1,6 +1,6 @@
 import type { DataGridColumnDef } from '@loykin/gridkit'
 import { Badge } from '@/components/ui/badge'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { sourceColumn } from '@/components/source-column'
 import { TruncateCell } from '@/components/truncate-cell'
 import { ProcessActions } from './ProcessActions'
 import { ProcessStateBadge } from './ProcessStateBadge'
@@ -32,18 +32,8 @@ export const columns: DataGridColumnDef<ProcessStatus>[] = [
   {
     accessorKey: 'name',
     header: 'Name',
-    cell: ({ row }) => (
-      <div className="flex min-w-0 items-center gap-1.5">
-        <TruncateCell>{row.original.name}</TruncateCell>
-        {row.original.provisioned && (
-          <Tooltip>
-            <TooltipTrigger render={<Badge variant="outline" className="shrink-0 text-muted-foreground">config</Badge>} />
-            <TooltipContent>Defined in the main config file — edit/unregister via the API is disabled.</TooltipContent>
-          </Tooltip>
-        )}
-      </div>
-    ),
-    meta: { flex: 1, minWidth: 140, cellOverflow: 'visible' },
+    cell: ({ row }) => <TruncateCell>{row.original.name}</TruncateCell>,
+    meta: { flex: 1, minWidth: 140 },
   },
   {
     accessorKey: 'state',
@@ -62,12 +52,13 @@ export const columns: DataGridColumnDef<ProcessStatus>[] = [
     accessorFn: (row) => (row.groups ?? []).join(' '),
     header: 'Groups',
     cell: ({ row }) => <GroupBadges groups={row.original.groups} />,
-    size: 220,
+    size: 170,
     meta: { cellOverflow: 'visible' },
   },
-  { accessorKey: 'pid', header: 'PID', size: 90 },
-  { id: 'uptime', header: 'Uptime', cell: ({ row }) => uptime(row.original), size: 90 },
+  { accessorKey: 'pid', header: 'PID', size: 80 },
+  { id: 'uptime', header: 'Uptime', cell: ({ row }) => uptime(row.original), size: 80 },
   { accessorKey: 'restarts', header: 'Restarts', size: 90 },
+  sourceColumn(),
   {
     id: 'actions',
     header: '',

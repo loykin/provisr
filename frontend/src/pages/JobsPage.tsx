@@ -43,6 +43,7 @@ function JobsGrid() {
           columns={columns}
           getRowId={(row) => row.name}
           initialSorting={[{ id: 'name', desc: false }]}
+          initialPinning={{ start: [], end: ['actions'] }}
           globalFilter={globalFilter}
           onGlobalFilterChange={setGlobalFilter}
           searchableColumns={['name', 'phase']}
