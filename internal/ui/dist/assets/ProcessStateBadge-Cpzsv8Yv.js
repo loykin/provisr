@@ -1,1 +1,0 @@
-import{t}from"./status-badge-DcSfCIx2.js";import{or as e}from"./index-CQp4adsf.js";var n=e();function r({state:e}){return n.jsx(t,{status:e})}export{r as t};
