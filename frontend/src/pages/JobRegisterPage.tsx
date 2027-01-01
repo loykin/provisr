@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { commandDraft } from '@/lib/command'
 import { useNavigate } from '@tanstack/react-router'
 import { DataBodyTemplate } from '@loykin/designkit'
 import { Button } from '@/components/ui/button'
@@ -9,7 +10,7 @@ import { useCreateJob } from '@/features/jobs/queries'
 
 const initialForm: JobFormState = {
   name: '',
-  command: '',
+  command: commandDraft(),
   workDir: '',
   env: '',
   parallelism: '',
@@ -28,8 +29,8 @@ export default function JobRegisterPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
-    if (!form.name.trim() || !form.command.trim()) {
-      setError('Name and command are required.')
+    if (!form.name.trim()) {
+      setError('Name is required.')
       return
     }
     const lifecycleError = validateLifecycleHooks(form.lifecycle)

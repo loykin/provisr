@@ -42,6 +42,49 @@ test('a process can be edited', async ({ page }) => {
   await expect(row.getByText('running')).toBeVisible()
 })
 
+test('command and args are explicit and keep separate drafts', async ({ page }) => {
+  const shell = '[ "x" = "x" ] && sleep 60'
+  const name = 'shell-demo'
+  await page.getByRole('button', { name: 'Register process', exact: true }).click()
+  await page.getByLabel('Name', { exact: true }).fill(name)
+  const command = page.getByLabel('Command', { exact: true })
+  const args = page.getByLabel('Args', { exact: true })
+  await command.fill(shell)
+  await page.getByRole('button', { name: 'Args', exact: true }).click()
+  const register = page.getByRole('button', { name: 'Register', exact: true })
+  for (const [input, error] of [
+    ['["sleep",', /Args must be a JSON array/],
+    ['["sleep", 60]', /^Args must be an array of strings/],
+    ['[]', /^The first item in Args/],
+    ['[" ", "60"]', /^The first item in Args/],
+  ] as const) {
+    await args.fill(input)
+    await register.click()
+    await expect(page.getByText(error)).toBeVisible()
+  }
+  await args.fill('["sleep", "60"]')
+  await page.getByRole('button', { name: 'Command', exact: true }).click()
+  await expect(command).toHaveValue(shell)
+  await register.click()
+  const edit = page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: 'Edit process' })
+  await edit.click()
+  await expect(command).toHaveValue(shell)
+  await page.getByLabel('Priority', { exact: true }).fill('3')
+  const save = page.getByRole('button', { name: 'Save & restart' })
+  await save.click()
+  await expect(save).toHaveCount(0, { timeout: 15_000 })
+  await edit.click()
+  await expect(command).toHaveValue(shell)
+  await page.getByRole('button', { name: 'Args', exact: true }).click()
+  await args.fill('["sleep", "60"]')
+  const update = page.waitForRequest((req) => req.url().includes('/api/update') && req.method() === 'POST')
+  await save.click()
+  const payload = (await update).postDataJSON()
+  expect(payload.args).toEqual(['sleep', '60'])
+  expect(payload.command).toBeUndefined()
+  await expect(save).toHaveCount(0, { timeout: 15_000 })
+})
+
 // An entry with args has no command. Its list must be shown and saved as it is.
 const ARGS = ['sh', '-c', 'sleep 60', 'two words', '', '"quoted"']
 for (const [tab, edit, save, name, create, read, spec] of [
@@ -58,7 +101,8 @@ for (const [tab, edit, save, name, create, read, spec] of [
 
     await page.getByRole('button', { name: tab, exact: true }).click()
     await page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: edit }).click()
-    await expect(page.getByLabel('Command', { exact: true })).toHaveValue(JSON.stringify(ARGS).replaceAll('","', '", "'))
+    await expect(page.getByRole('button', { name: 'Args', pressed: true })).toBeVisible()
+    await expect(page.getByLabel('Args', { exact: true })).toHaveValue(JSON.stringify(ARGS).replaceAll('","', '", "'))
     await page.getByLabel('Environment', { exact: true }).fill('CHANGED=1')
     await page.getByRole('button', { name: save }).click()
     await expect(page.getByRole('button', { name: save })).toHaveCount(0, { timeout: 15_000 })

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { commandDraft } from '@/lib/command'
 import { useNavigate } from '@tanstack/react-router'
 import { DataBodyTemplate } from '@loykin/designkit'
 import { Button } from '@/components/ui/button'
@@ -14,7 +15,7 @@ import { useCreateCronJob } from '@/features/cronjobs/queries'
 const initialForm: CronJobFormState = {
   name: '',
   schedule: '',
-  command: '',
+  command: commandDraft(),
   workDir: '',
   env: '',
   concurrencyPolicy: 'Allow',
@@ -31,8 +32,8 @@ export default function CronJobRegisterPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
-    if (!form.name.trim() || !form.schedule.trim() || !form.command.trim()) {
-      setError('Name, schedule, and command are required.')
+    if (!form.name.trim() || !form.schedule.trim()) {
+      setError('Name and schedule are required.')
       return
     }
     const lifecycleError = validateLifecycleHooks(form.lifecycle) ?? validateLifecycleHooks(form.jobTemplateLifecycle)

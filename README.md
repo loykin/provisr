@@ -61,6 +61,10 @@ With authentication enabled, the first visit asks for the name and password of
 the first administrator. The dark mode follows the system until it is switched in
 the sidebar.
 
+When creating or editing a process, job, or cronjob, select **Command** for a
+command line or **Args** for a JSON array such as `["sleep", "60"]`. Args runs
+the first item directly, without a shell. Only the selected mode is saved.
+
 ![provisr Processes page](docs/images/ui-processes.png)
 
 ## Using as a Library

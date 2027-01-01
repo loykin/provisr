@@ -11,13 +11,14 @@ import { Textarea } from '@/components/ui/textarea'
 import { LifecycleHookEditor, hasLifecycleHooks, validateLifecycleHooks } from '@/components/lifecycle-hook-editor'
 import type { LifecycleHooks } from '@/components/lifecycle-hooks'
 import { StackedFormField } from '@/components/stacked-form-field'
-import { commandText, parseCommand } from '@/lib/command'
+import { commandDraft, parseCommand, type CommandDraft } from '@/lib/command'
+import { CommandField } from '@/components/command-field'
 import { useProcesses, useProcessSpec, useUpdateProcess } from './queries'
 import type { ProcessSpec } from './types'
 
 export interface ProcessFormState {
   name: string
-  command: string
+  command: CommandDraft
   workDir: string
   env: string
   autoRestart: boolean
@@ -67,7 +68,7 @@ function optionalNumber(value: string): number | undefined {
 export function specToForm(spec: ProcessSpec): ProcessFormState {
   return {
     name: spec.name,
-    command: commandText(spec),
+    command: commandDraft(spec),
     workDir: spec.work_dir ?? '',
     env: (spec.env ?? []).join('\n'),
     autoRestart: spec.auto_restart ?? false,
@@ -178,15 +179,7 @@ export function ProcessFormFields({
           required
         />
       </StackedFormField>
-      <StackedFormField label="Command" required description='Run by the shell. Write a list such as ["sleep", "60"] to run it without one.'>
-        <Input
-		  aria-label="Command"
-          placeholder="e.g. /usr/bin/myapp --flag"
-          value={form.command}
-          onChange={(e) => setForm((f) => ({ ...f, command: e.target.value }))}
-          required
-        />
-      </StackedFormField>
+      <CommandField value={form.command} onChange={(command) => setForm((f) => ({ ...f, command }))} />
       <StackedFormField label="Working directory">
         <Input
 		  aria-label="Working directory"
@@ -342,7 +335,7 @@ function ProcessEditForm({ spec }: { spec: ProcessSpec }) {
   const update = useUpdateProcess()
 
   function validate() {
-    if (!form.name.trim() || !form.command.trim()) return 'Name and command are required.'
+    if (!form.name.trim()) return 'Name is required.'
     return validateLifecycleHooks(form.lifecycle)
   }
 
