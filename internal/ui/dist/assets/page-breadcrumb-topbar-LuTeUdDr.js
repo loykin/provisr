@@ -1,0 +1,1 @@
+import{l as e,u as t}from"./dist-B-FLE7gZ.js";import{mr as n}from"./index-BFKEOo1o.js";var r=n();function i({items:n}){return r.jsx(t,{left:r.jsx(e,{items:n})})}export{i as t};
