@@ -37,6 +37,16 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Check test file names (Linux only)
+        if: runner.os == 'Linux'
+        # Go runs tests only from files ending in _test.go. A name such as
+        # foo_test_windows.go is compiled into the product instead.
+        run: |
+          if git ls-files | grep -E '_test_[^/]*\.go$'; then
+            echo "::error::Rename to *_windows_test.go or *_unix_test.go so the tests run."
+            exit 1
+          fi
+
       - name: Install staticcheck (Linux only)
         if: runner.os == 'Linux'
         run: go install honnef.co/go/tools/cmd/staticcheck@latest
