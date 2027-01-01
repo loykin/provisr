@@ -191,46 +191,63 @@ func decodeTo[T any](m map[string]any) (T, error) {
 	return out, nil
 }
 
-// decodeProcessEntry decodes and validates a ProcessConfig entry (process or cronjob).
+// decodeProcessEntry decodes and validates a ProcessConfig entry. It is either a
+// process or a cronjob, so exactly one of the results is set.
 // ctx is used to improve error messages with the source (e.g., filename or "inline processes").
-func decodeProcessEntry(pc ProcessConfig, ctx string) (core.Spec, *core.CronJob, error) {
-	var zero core.Spec
+func decodeProcessEntry(pc ProcessConfig, ctx string) (*core.Spec, *core.CronJob, error) {
 	typ := strings.ToLower(strings.TrimSpace(pc.Type))
 	switch typ {
 	case "", "process":
 		sp, err := decodeTo[core.Spec](pc.Spec)
 		if err != nil {
-			return zero, nil, fmt.Errorf("decode process spec in %s: %w", ctx, err)
+			return nil, nil, fmt.Errorf("decode process spec in %s: %w", ctx, err)
 		}
 		if strings.TrimSpace(sp.Name) == "" {
-			return zero, nil, fmt.Errorf("%s: process requires name", ctx)
+			return nil, nil, fmt.Errorf("%s: process requires name", ctx)
 		}
 		if strings.TrimSpace(sp.Command) == "" {
-			return zero, nil, fmt.Errorf("%s: process %q requires command", ctx, sp.Name)
+			return nil, nil, fmt.Errorf("%s: process %q requires command", ctx, sp.Name)
 		}
-		return sp, nil, nil
+		return &sp, nil, nil
 	case "cron", "cronjob":
 		jb, err := decodeTo[core.CronJob](pc.Spec)
 		if err != nil {
-			return zero, nil, fmt.Errorf("decode cronjob spec in %s: %w", ctx, err)
+			return nil, nil, fmt.Errorf("decode cronjob spec in %s: %w", ctx, err)
 		}
 		if strings.TrimSpace(jb.Name) == "" {
 			jb.Name = strings.TrimSpace(jb.JobTemplate.Name)
 		}
 		if strings.TrimSpace(jb.Name) == "" {
-			return zero, nil, fmt.Errorf("%s: cronjob requires name", ctx)
+			return nil, nil, fmt.Errorf("%s: cronjob requires name", ctx)
 		}
 		if strings.TrimSpace(jb.JobTemplate.Command) == "" && len(jb.JobTemplate.Args) == 0 {
-			return zero, nil, fmt.Errorf("%s: cronjob %q requires command or args", ctx, jb.Name)
+			return nil, nil, fmt.Errorf("%s: cronjob %q requires command or args", ctx, jb.Name)
 		}
 		if strings.TrimSpace(jb.Schedule) == "" {
-			return zero, nil, fmt.Errorf("%s: cronjob %q requires schedule", ctx, jb.Name)
+			return nil, nil, fmt.Errorf("%s: cronjob %q requires schedule", ctx, jb.Name)
 		}
-		processSpec := jb.JobTemplate.ToProcessSpec()
-		return *processSpec, &jb, nil
+		return nil, &jb, nil
 	default:
-		return zero, nil, fmt.Errorf("%s: unknown process type %q (allowed: process, cronjob)", ctx, pc.Type)
+		return nil, nil, fmt.Errorf("%s: unknown process type %q (allowed: process, cronjob)", ctx, pc.Type)
 	}
+}
+
+// readEntry turns an entry into what the daemon uses. Relative paths in it start
+// at baseDir.
+func readEntry(pc ProcessConfig, source, baseDir string) (*core.Spec, *core.CronJob, error) {
+	spec, job, err := decodeProcessEntry(pc, source)
+	if err != nil {
+		return nil, nil, err
+	}
+	if job != nil {
+		resolveCronJobPaths(job, baseDir)
+		return nil, job, nil
+	}
+	resolveSpecPaths(spec, baseDir)
+	if err := convertDetectorConfigs(spec); err != nil {
+		return nil, nil, fmt.Errorf("failed to convert detectors for process %s: %w", spec.Name, err)
+	}
+	return spec, nil, nil
 }
 
 func LoadConfig(configPath string) (*LoadedConfig, error) {
@@ -251,30 +268,18 @@ func LoadConfig(configPath string) (*LoadedConfig, error) {
 
 	// 1) Inline processes: discriminated union decoding (refactored)
 	for _, pc := range config.Processes {
-		spec, job, err := decodeProcessEntry(pc, "inline processes")
+		spec, job, err := readEntry(pc, "inline processes", filepath.Dir(configPath))
 		if err != nil {
 			return nil, err
 		}
-		if job != nil {
-			resolveCronJobPaths(job, filepath.Dir(configPath))
-			spec = *job.JobTemplate.ToProcessSpec()
-		} else {
-			resolveSpecPaths(&spec, filepath.Dir(configPath))
-		}
 		// Mark as declared in the main config file, not a programs-directory
 		// file or an API registration — see process.Spec.InlineConfig.
-		spec.InlineConfig = true
-		// convert detectors after decode
-		if err := convertDetectorConfigs(&spec); err != nil {
-			return nil, fmt.Errorf("failed to convert detectors for process %s: %w", spec.Name, err)
-		}
-		config.Specs = append(config.Specs, spec)
 		if job != nil {
 			job.InlineConfig = true
-			if err := convertDetectorConfigs(job.JobTemplate.ToProcessSpec()); err != nil {
-				return nil, fmt.Errorf("failed to convert detectors for cronjob %s: %w", job.Name, err)
-			}
 			config.CronJobs = append(config.CronJobs, *job)
+		} else {
+			spec.InlineConfig = true
+			config.Specs = append(config.Specs, *spec)
 		}
 	}
 
@@ -296,18 +301,6 @@ func LoadConfig(configPath string) (*LoadedConfig, error) {
 	if specs, jobs, err := loadProgramEntries(programsDir); err != nil {
 		return nil, fmt.Errorf("failed to load programs from %s: %w", programsDir, err)
 	} else {
-		// convert detectors per program spec for consistency
-		for i := range specs {
-			if err := convertDetectorConfigs(&specs[i]); err != nil {
-				return nil, fmt.Errorf("failed to convert detectors for program %s: %w", specs[i].Name, err)
-			}
-		}
-		for _, j := range jobs {
-			jobSpec := j.JobTemplate.ToProcessSpec()
-			if err := convertDetectorConfigs(jobSpec); err != nil {
-				return nil, fmt.Errorf("failed to convert detectors for cronjob %s: %w", j.Name, err)
-			}
-		}
 		config.Specs = append(config.Specs, specs...)
 		config.CronJobs = append(config.CronJobs, jobs...)
 	}
@@ -465,18 +458,15 @@ func loadProgramEntries(programsDir string) ([]core.Spec, []core.CronJob, error)
 			return nil, nil, fmt.Errorf("unmarshal %s: %w", full, err)
 		}
 
-		sp, jb, err := decodeProcessEntry(pc, full)
+		spec, job, err := readEntry(pc, full, filepath.Dir(full))
 		if err != nil {
 			return nil, nil, err
 		}
-		if jb != nil {
-			resolveCronJobPaths(jb, filepath.Dir(full))
-			sp = *jb.JobTemplate.ToProcessSpec()
-			jobs = append(jobs, *jb)
+		if job != nil {
+			jobs = append(jobs, *job)
 		} else {
-			resolveSpecPaths(&sp, filepath.Dir(full))
+			specs = append(specs, *spec)
 		}
-		specs = append(specs, sp)
 	}
 	return specs, jobs, nil
 }

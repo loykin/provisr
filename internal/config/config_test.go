@@ -419,7 +419,7 @@ func TestDecodeProcessEntry(t *testing.T) {
 				},
 			},
 			ctx:        "test context",
-			expectSpec: true,
+			expectSpec: false,
 			expectCron: true,
 			expectErr:  false,
 		},
@@ -471,10 +471,10 @@ func TestDecodeProcessEntry(t *testing.T) {
 					t.Fatalf("unexpected error: %v", err)
 				}
 
-				if tt.expectSpec && spec.Name == "" {
-					t.Error("expected valid spec but got empty name")
+				if tt.expectSpec && (spec == nil || spec.Name == "") {
+					t.Error("expected valid spec but got none")
 				}
-				if !tt.expectSpec && spec.Name != "" {
+				if !tt.expectSpec && spec != nil {
 					t.Error("expected no spec but got one")
 				}
 				if tt.expectCron && cron == nil {
@@ -800,5 +800,46 @@ func TestConvertDetectorConfigs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A cronjob that is also a process runs whenever the daemon starts.
+func TestLoadConfig_CronJobIsNotAProcess(t *testing.T) {
+	dir := t.TempDir()
+	entry := func(table, name string) string {
+		return "type = \"cronjob\"\n[" + table + "]\nname = \"" + name + "\"\nschedule = \"0 3 * * *\"\n" +
+			"[" + table + ".job_template]\nname = \"" + name + "-job\"\ncommand = \"echo x\"\nwork_dir = \"w\"\n"
+	}
+	files := map[string]string{
+		"config.toml":          "pid_dir = \"run\"\n[[processes]]\n" + entry("processes.spec", "inline"),
+		"programs/backup.toml": entry("spec", "file"),
+		"programs/web.toml":    "type = \"process\"\n[spec]\nname = \"web\"\ncommand = \"echo x\"\n",
+	}
+	if err := os.Mkdir(filepath.Join(dir, "programs"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := LoadConfig(filepath.Join(dir, "config.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Specs) != 1 || cfg.Specs[0].Name != "web" {
+		t.Errorf("processes = %+v, want only web", cfg.Specs)
+	}
+	if len(cfg.CronJobs) != 2 {
+		t.Fatalf("cronjobs = %+v", cfg.CronJobs)
+	}
+	for i, want := range []string{dir, filepath.Join(dir, "programs")} {
+		job := cfg.CronJobs[i]
+		if got := job.JobTemplate.WorkDir; got != filepath.Join(want, "w") {
+			t.Errorf("%s: work_dir = %q", job.Name, got)
+		}
+		if job.InlineConfig != (i == 0) {
+			t.Errorf("%s: InlineConfig = %v", job.Name, job.InlineConfig)
+		}
 	}
 }

@@ -337,6 +337,9 @@ dependencies first and only continues after each dependency reports running.
 References may use an exact process name or the base name of a multi-instance
 process. Dependency cycles and missing processes are rejected.
 
+`provisr serve` starts processes in ascending order of `priority`, and those with
+the same priority by name. Dependencies come first whatever their priority.
+
 ### Stopping and Restarting
 
 A process is stopped together with the children it started. They are asked to
@@ -352,7 +355,9 @@ If a process ends on its own, its remaining children get five seconds.
 | `retry_interval`   | Time between those retries (default: `restart_interval`)                |
 | `detached`         | Keep the process running when `provisr serve` ends                      |
 
-When `provisr serve` is terminated it stops every process except detached ones.
+When `provisr serve` is terminated, even while it is still starting up, it stops
+every process except detached ones. Async hooks get three seconds to finish. If
+its port is taken, it starts no process at all.
 Those, and processes left behind by a crash of provisr, are found again through
 their PID file at the next start. The exit code of such a process is unknown,
 and on Windows its children are not stopped with it.
@@ -395,7 +400,10 @@ restart_policy = "OnFailure"
 active_deadline_seconds = 7200            # 2 hour timeout
 ```
 
-Groups reference program names:
+A cronjob runs on its schedule or when triggered, never just because the daemon
+starts. It is not a process, so `depends_on` and groups cannot refer to it.
+
+Groups reference process names:
 
 ```toml
 [[groups]]

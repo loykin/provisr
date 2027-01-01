@@ -35,11 +35,10 @@ type Manager struct {
 
 	// Shared resources
 	envManager       *env.Env
-	histSinks        []history.Sink
 	metricsCollector stats.Collector
 	metricsCtx       context.Context
 	metricsCancel    context.CancelFunc
-	emitter          *observability.Emitter
+	shared           shared
 }
 
 // NewManager creates a new manager
@@ -50,19 +49,22 @@ func NewManager() *Manager {
 		envManager:    env.New(),
 		metricsCtx:    ctx,
 		metricsCancel: cancel,
-		emitter:       observability.NewEmitter(),
 	}
-	m.registry = newRegistry(m.newSupervisor)
+	m.shared = shared{
+		envMerger: m.mergeEnv,
+		emitter:   observability.NewEmitter(),
+		history:   &recorder{},
+		async:     newAsyncHooks(),
+	}
+	m.registry = newRegistry(func(spec process.Spec) *Supervisor { return newSupervisor(spec, m.shared) })
 	return m
 }
 
 func (m *Manager) SetObservers(observers ...observability.Observer) {
-	m.emitter.SetObservers(observers...)
+	m.shared.emitter.SetObservers(observers...)
 }
 
-func (m *Manager) Observe(event observability.Event) { m.emitter.Emit(event) }
-
-// NewManagerWithStore has been removed. Use NewManager() and provide specs via Start/StartN as needed.
+func (m *Manager) Observe(event observability.Event) { m.shared.emitter.Emit(event) }
 
 // SetGlobalEnv configures global environment variables
 func (m *Manager) SetGlobalEnv(kvs []string) {
@@ -80,14 +82,9 @@ func (m *Manager) SetGlobalEnv(kvs []string) {
 	m.envManager = newEnv
 }
 
-// SetStore removed: persistence via store is no longer supported.
-
-// SetHistorySinks configures history sinks
-func (m *Manager) SetHistorySinks(sinks ...history.Sink) {
-	m.mu.Lock()
-	m.histSinks = append([]history.Sink(nil), sinks...)
-	m.mu.Unlock()
-}
+// SetHistorySinks replaces the history sinks. Events reach them in order, but
+// after the fact; Shutdown waits for the last ones.
+func (m *Manager) SetHistorySinks(sinks ...history.Sink) { m.shared.history.set(sinks...) }
 
 // SetProcessMetricsCollector configures the process metrics collector
 func (m *Manager) SetProcessMetricsCollector(collector stats.Collector) error {
@@ -234,10 +231,15 @@ func (m *Manager) start(p *member, path []string, blocked map[*member]error) err
 		}
 	}
 
-	if p.Status().State == "running" {
-		return nil
+	start := p.Supervisor.EnsureRunning
+	if len(path) == 1 {
+		// What the caller asked for. Starting it twice at once is a mistake.
+		if p.Status().State == "running" {
+			return nil
+		}
+		start = p.Supervisor.Start
 	}
-	if err := p.Supervisor.Start(spec); err != nil {
+	if err := start(spec); err != nil {
 		return fmt.Errorf("start process %q: %w", p.name, err)
 	}
 	return nil
@@ -490,7 +492,8 @@ func (m *Manager) Count(pattern string) (int, error) {
 }
 
 // Shutdown ends all processes at the same time, except detached ones, which
-// keep running and can be recovered from their PID files.
+// keep running and can be recovered from their PID files. Nothing can be
+// registered or started any more, not even by a call that is going on.
 func (m *Manager) Shutdown() error {
 	// Stop metrics collection first
 	if m.metricsCancel != nil {
@@ -505,18 +508,10 @@ func (m *Manager) Shutdown() error {
 		collector.Stop()
 	}
 
-	return forEach(m.registry.find(""), func(p *member) error { return p.Supervisor.Shutdown(shutdownWait) })
-}
-
-// newSupervisor creates the supervisor of a process with the shared resources.
-func (m *Manager) newSupervisor(spec process.Spec) *Supervisor {
-	p := NewSupervisor(spec, m.mergeEnv, m.emitter)
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if len(m.histSinks) > 0 {
-		p.SetHistory(m.histSinks...)
-	}
-	return p
+	err := forEach(m.registry.close(), func(p *member) error { return p.Supervisor.Shutdown(shutdownWait) })
+	m.shared.async.end(shutdownWait)
+	m.shared.history.close(historyFlush)
+	return err
 }
 
 // mergeEnv merges global and process-specific environment variables
@@ -531,7 +526,8 @@ func (m *Manager) mergeEnv(spec process.Spec) []string {
 // ApplyConfig makes specs the registered processes:
 //  1. Processes that are not in specs are stopped and removed.
 //  2. A process that still runs according to its PID file is taken over.
-//  3. Everything else is started, dependencies first.
+//  3. Everything else is started, dependencies first, then in the order of
+//     priority and name.
 //
 // A process that runs already is not restarted; the next Start uses its new
 // spec. One process that fails does not keep the others from starting. One that
@@ -565,6 +561,10 @@ func (m *Manager) ApplyConfig(specs []process.Spec) error {
 		errs = append(errs, fmt.Errorf("apply config: %w", err))
 	}
 
+	specs = slices.Clone(specs)
+	slices.SortFunc(specs, func(a, b process.Spec) int {
+		return cmp.Or(cmp.Compare(a.Priority, b.Priority), cmp.Compare(a.Name, b.Name))
+	})
 	// Register everything before starting anything, so that dependencies may
 	// refer to a process further down.
 	var members []*member
@@ -586,7 +586,6 @@ func (m *Manager) ApplyConfig(specs []process.Spec) error {
 			unknown[p] = err
 		}
 	}
-	slices.SortFunc(members, func(a, b *member) int { return cmp.Compare(a.name, b.name) })
 	for _, p := range members {
 		if err := m.start(p, nil, unknown); err != nil {
 			errs = append(errs, fmt.Errorf("apply config %q: %w", p.name, err))

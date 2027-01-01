@@ -122,6 +122,15 @@ func NewSinkFromDSNWithOptions(dsn string, options HistorySinkOptions) (HistoryS
 
 // --- HTTP server / router facades ---
 
+// Server has its port from Listen on, and answers from Start on.
+type Server = iapi.Server
+
+// Listen prepares an HTTP or HTTPS server without answering yet, so that a port
+// that is taken is noticed before any process is started.
+func Listen(serverConfig ServerConfig, m *Manager, cronScheduler *CronScheduler, reader HistoryReader, programsDirectory string) (*Server, error) {
+	return iapi.Listen(serverConfig, m, cronScheduler, reader, programsDirectory)
+}
+
 // NewHTTPServerWithHistoryReader starts the HTTP server with a reader created
 // by the application's composition root.
 func NewHTTPServerWithHistoryReader(serverConfig ServerConfig, m *Manager, cronScheduler *CronScheduler, reader HistoryReader, programsDirectory string) (*http.Server, error) {

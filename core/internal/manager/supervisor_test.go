@@ -13,9 +13,20 @@ import (
 	"github.com/loykin/provisr/core/internal/detector"
 	"github.com/loykin/provisr/core/internal/process"
 	"github.com/loykin/provisr/core/internal/testproc"
+	"github.com/loykin/provisr/core/observability"
 )
 
 func inheritEnv(spec process.Spec) []string { return append(os.Environ(), spec.Env...) }
+
+// NewSupervisor creates a supervisor without a Manager.
+func NewSupervisor(spec process.Spec, envMerger func(process.Spec) []string) *Supervisor {
+	return newSupervisor(spec, shared{
+		envMerger: envMerger,
+		emitter:   observability.NewEmitter(),
+		history:   &recorder{},
+		async:     newAsyncHooks(),
+	})
+}
 
 func newTestSupervisor(t *testing.T, spec process.Spec) *Supervisor {
 	t.Helper()
@@ -256,7 +267,7 @@ func TestSupervisor_HistoryHasOneStopPerStart(t *testing.T) {
 		log := &eventLog{}
 		p := testproc.New(t, mode)
 		s := newTestSupervisor(t, specFor("a", p))
-		s.SetHistory(log)
+		s.history.set(log)
 		mustStart(t, s)
 		p.WaitMarks(t, 1)
 		if mode != testproc.Beat && !waitUntilState(t, s, "stopped", 5*time.Second) {
@@ -265,6 +276,7 @@ func TestSupervisor_HistoryHasOneStopPerStart(t *testing.T) {
 		if err := s.Remove(time.Second); err != nil {
 			t.Fatal(err)
 		}
+		s.history.close(time.Second)
 		if got := strings.Join(log.events, " "); got != want {
 			t.Errorf("%s: %q, want %q", mode, got, want)
 		}

@@ -1,7 +1,6 @@
 package manager
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -141,10 +140,7 @@ func (s *Supervisor) recordStop(spec process.Spec, i *instance.Instance, asked b
 }
 
 func (s *Supervisor) record(kind history.EventType, last string, spec process.Spec, pid int) {
-	s.mu.Lock()
-	sinks := s.history
-	s.mu.Unlock()
-	if len(sinks) == 0 {
+	if !s.history.wanted() {
 		return
 	}
 	now := time.Now().UTC()
@@ -152,7 +148,5 @@ func (s *Supervisor) record(kind history.EventType, last string, spec process.Sp
 	if b, err := json.Marshal(spec); err == nil {
 		record.SpecJSON = string(b)
 	}
-	for _, sink := range sinks {
-		_ = sink.Send(context.Background(), history.Event{Type: kind, OccurredAt: now, Record: record})
-	}
+	s.history.record(history.Event{Type: kind, OccurredAt: now, Record: record})
 }

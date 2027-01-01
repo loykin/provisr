@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -522,7 +521,7 @@ Examples:
 	return cmd
 }
 
-func runSimpleServeCommand(flags *ServeFlags, args []string) error {
+func runSimpleServeCommand(flags *ServeFlags, args []string) (err error) {
 	configPath := flags.ConfigPath
 	if len(args) > 0 {
 		configPath = args[0]
@@ -563,8 +562,19 @@ func runSimpleServeCommand(flags *ServeFlags, args []string) error {
 		return daemonize(pidfile, logfile)
 	}
 
+	// Whatever makes this function return, the deferred calls take down what there
+	// is by then, from the outside in: the server, cron jobs, jobs, processes, and
+	// at last the history stores, which record how the processes ended.
+	var historyClosers []io.Closer
+	defer func() {
+		for _, closer := range historyClosers {
+			_ = closer.Close()
+		}
+	}()
+
 	// Create manager (PID-only management; persistent store removed)
 	mgr := provisr.New()
+	defer func() { err = errors.Join(err, mgr.Shutdown()) }()
 
 	// Apply global environment
 	mgr.SetGlobalEnv(cfg.GlobalEnv)
@@ -579,7 +589,6 @@ func runSimpleServeCommand(flags *ServeFlags, args []string) error {
 	}
 	mgr.SetInstanceGroups(managerGroups)
 	var historyReader provisr.HistoryReader
-	var historyClosers []io.Closer
 	retentionCtx, stopRetention := context.WithCancel(context.Background())
 	defer stopRetention()
 
@@ -673,11 +682,6 @@ func runSimpleServeCommand(flags *ServeFlags, args []string) error {
 			return fmt.Errorf("history primary store %q is not enabled", cfg.History.Primary)
 		}
 	}
-	defer func() {
-		for _, closer := range historyClosers {
-			_ = closer.Close()
-		}
-	}()
 
 	// Setup metrics from config
 	if cfg.Metrics != nil && cfg.Metrics.Enabled {
@@ -721,20 +725,49 @@ func runSimpleServeCommand(flags *ServeFlags, args []string) error {
 		return fmt.Errorf("server must be configured to run serve command")
 	}
 
-	// Apply config: recover from PID files, start missing, and cleanup removed processes
-	if err := mgr.ApplyConfig(cfg.Specs); err != nil {
-		fmt.Printf("Warning: failed to apply config: %v\n", err)
-	}
-
 	jobManager := provisr.NewJobManager(mgr)
+	defer func() { _ = jobManager.Shutdown() }()
 
 	// Always create the cron scheduler (even with zero initial jobs) so the
 	// HTTP /cronjobs* endpoints can register jobs on a running daemon, not
 	// just at startup from config.
 	cronScheduler := provisr.NewCronScheduler(jobManager)
+	defer func() { _ = cronScheduler.Stop() }()
+
+	// The port comes before the processes: if another provisr has it, that one may
+	// have the processes as well.
+	server, err := provisr.Listen(*cfg.Server, mgr, cronScheduler, historyReader, cfg.ResolvedProgramsDirectory)
+	if err != nil {
+		return fmt.Errorf("failed to create server: %w", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err = errors.Join(err, server.Shutdown(ctx))
+	}()
+
+	// From here on there are processes to clean up. Another signal does not cut
+	// that short.
+	terminated := make(chan os.Signal, 1)
+	signal.Notify(terminated, syscall.SIGINT, syscall.SIGTERM)
+
+	// Apply config: recover from PID files, start missing, and cleanup removed processes
+	applied := make(chan error, 1)
+	go func() { applied <- mgr.ApplyConfig(cfg.Specs) }()
+	select {
+	case err := <-applied:
+		if err != nil {
+			fmt.Printf("Warning: failed to apply config: %v\n", err)
+		}
+	case <-terminated:
+		fmt.Println("Shutting down during startup...")
+		err := mgr.Shutdown() // makes ApplyConfig return
+		<-applied
+		return err
+	}
+
 	for _, j := range cfg.CronJobs {
-		jb := provisr.CronJob(j) // Direct assignment since they're the same type
-		if err := cronScheduler.Add(jb); err != nil {
+		if err := cronScheduler.Add(j); err != nil {
 			return fmt.Errorf("failed to add cron job %s: %w", j.Name, err)
 		}
 	}
@@ -742,39 +775,16 @@ func runSimpleServeCommand(flags *ServeFlags, args []string) error {
 		fmt.Printf("Started cron scheduler with %d job(s)\n", len(cfg.CronJobs))
 	}
 
-	// Create and start HTTP/HTTPS server
 	protocol := "HTTP"
-	var server *http.Server
-
-	if cfg.Server.TLS != nil && cfg.Server.TLS.Enabled {
+	if server.TLSConfig != nil {
 		protocol = "HTTPS"
-		server, err = provisr.NewTLSServerWithHistoryReader(*cfg.Server, mgr, cronScheduler, historyReader, cfg.ResolvedProgramsDirectory)
-		if err != nil {
-			return fmt.Errorf("failed to create HTTPS server: %w", err)
-		}
-	} else {
-		server, err = provisr.NewHTTPServerWithHistoryReader(*cfg.Server, mgr, cronScheduler, historyReader, cfg.ResolvedProgramsDirectory)
-		if err != nil {
-			return fmt.Errorf("failed to create HTTP server: %w", err)
-		}
 	}
-
+	server.Start()
 	fmt.Printf("Starting provisr %s server on %s%s\n", protocol, cfg.Server.Listen, cfg.Server.BasePath)
 
-	// Wait for shutdown signal
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
-
+	<-terminated
 	fmt.Println("Shutting down...")
-	stopRetention()
-	// From the outside in, so that nothing starts a process that was just ended.
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelShutdown()
-	err = server.Shutdown(shutdownCtx)
-	_ = cronScheduler.Stop()
-	_ = jobManager.Shutdown()
-	return errors.Join(err, mgr.Shutdown())
+	return nil
 }
 
 // createAuthCommand creates the auth command with subcommands

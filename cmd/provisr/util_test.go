@@ -38,7 +38,7 @@ func TestPrintJSON(t *testing.T) {
 	}
 }
 
-func TestStartFromSpecsAndStatuses(t *testing.T) {
+func TestApplyConfigAndStatuses(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires Unix sleep")
 	}
@@ -47,8 +47,8 @@ func TestStartFromSpecsAndStatuses(t *testing.T) {
 		{Name: "u1", Command: "sleep 0.2", StartDuration: 10 * time.Millisecond},
 		{Name: "u2", Command: "sleep 0.2", StartDuration: 10 * time.Millisecond},
 	}
-	if err := startFromSpecs(mgr, specs); err != nil {
-		t.Fatalf("startFromSpecs: %v", err)
+	if err := mgr.ApplyConfig(specs); err != nil {
+		t.Fatalf("ApplyConfig: %v", err)
 	}
 	m := statusesByBase(mgr, specs)
 	if len(m) != 2 {

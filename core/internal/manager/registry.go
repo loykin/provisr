@@ -2,6 +2,7 @@ package manager
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -21,6 +22,7 @@ type registry struct {
 	mu        sync.RWMutex
 	sets      map[string]*set    // by base name: web
 	processes map[string]*member // by process name: web-1
+	closed    bool               // nothing is added any more
 }
 
 // set is what was registered with one spec: a process, or all its instances.
@@ -90,6 +92,9 @@ func (r *registry) extend(s *set, specs []process.Spec) ([]*member, error) {
 }
 
 func (r *registry) extendLocked(s *set, specs []process.Spec) ([]*member, error) {
+	if r.closed {
+		return nil, errShutdown
+	}
 	// A name means either one process or one set.
 	if m := r.processes[s.base]; m != nil && m.set != s {
 		return nil, errRegistered(s.base)
@@ -112,6 +117,14 @@ func (r *registry) extendLocked(s *set, specs []process.Spec) ([]*member, error)
 	}
 	s.members = append(s.members, added...)
 	return added, nil
+}
+
+// close refuses new processes from now on and returns those there are.
+func (r *registry) close() []*member {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	return r.find("")
 }
 
 // assign makes spec the spec of s and returns the members it describes.
@@ -252,6 +265,8 @@ func matches(name, pattern string) bool {
 		return name == pattern
 	}
 }
+
+var errShutdown = errors.New("process manager is shut down")
 
 func errNotFound(name string) error   { return fmt.Errorf("process %s not found", name) }
 func errRegistered(name string) error { return fmt.Errorf("process %q is already registered", name) }

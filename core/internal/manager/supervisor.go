@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/loykin/provisr/core/history"
 	"github.com/loykin/provisr/core/internal/instance"
 	"github.com/loykin/provisr/core/internal/process"
 	"github.com/loykin/provisr/core/observability"
@@ -39,11 +38,10 @@ const (
 // of a hook, or the time to restart, decide looks at both and does the next
 // thing. Only the loop goroutine writes; it never waits for anything slow.
 type Supervisor struct {
-	envMerger func(process.Spec) []string
-	emitter   *observability.Emitter
-	logs      *process.LogBuffer
-	calls     chan func()
-	done      chan struct{}
+	shared
+	logs  *process.LogBuffer
+	calls chan func()
+	done  chan struct{}
 
 	mu       sync.Mutex // the loop writes, everybody reads
 	spec     process.Spec
@@ -51,7 +49,6 @@ type Supervisor struct {
 	current  *instance.Instance // the latest execution, running or ended
 	phase    phase
 	restarts uint32
-	history  []history.Sink
 
 	// The fields below belong to the loop.
 	task          task
@@ -69,6 +66,14 @@ type Supervisor struct {
 	files         logFiles
 }
 
+// shared is what the supervisors of a Manager have in common.
+type shared struct {
+	envMerger func(process.Spec) []string
+	emitter   *observability.Emitter
+	history   *recorder
+	async     *asyncHooks
+}
+
 // task is the one slow thing going on, in a goroutine of its own.
 type task struct {
 	result chan error // nil when there is none
@@ -76,43 +81,42 @@ type task struct {
 	then   func(error)
 }
 
-// NewSupervisor creates a supervisor for a process that does not run yet.
-func NewSupervisor(
-	spec process.Spec,
-	envMerger func(process.Spec) []string,
-	emitters ...*observability.Emitter,
-) *Supervisor {
+// newSupervisor creates a supervisor for a process that does not run yet.
+func newSupervisor(spec process.Spec, shared shared) *Supervisor {
 	s := &Supervisor{
-		envMerger: envMerger,
-		emitter:   observability.NewEmitter(),
-		logs:      process.NewLogBuffer(0),
-		calls:     make(chan func()),
-		done:      make(chan struct{}),
-		spec:      spec,
-		settled:   true,
-		shown:     "stopped",
-	}
-	if len(emitters) > 0 && emitters[0] != nil {
-		s.emitter = emitters[0]
+		shared:  shared,
+		logs:    process.NewLogBuffer(0),
+		calls:   make(chan func()),
+		done:    make(chan struct{}),
+		spec:    spec,
+		settled: true,
+		shown:   "stopped",
 	}
 	go s.loop()
 	return s
 }
 
-// SetHistory configures history sinks.
-func (s *Supervisor) SetHistory(sinks ...history.Sink) {
-	s.update(func() { s.history = append([]history.Sink(nil), sinks...) })
-}
-
 // Start runs spec and returns once it is up, including its post_start hooks.
-func (s *Supervisor) Start(spec process.Spec) error {
+// It fails if the process is starting or running already.
+func (s *Supervisor) Start(spec process.Spec) error { return s.start(spec, false) }
+
+// EnsureRunning is Start for those who only need the process, such as one that
+// depends on it: a start that is already going on is waited for, and a process
+// that runs is left alone.
+func (s *Supervisor) EnsureRunning(spec process.Spec) error { return s.start(spec, true) }
+
+func (s *Supervisor) start(spec process.Spec, join bool) error {
 	return s.call(func(reply chan error) {
 		switch {
+		case s.phase == starting && join:
+			s.starts = append(s.starts, reply)
 		case s.phase == starting:
 			reply <- fmt.Errorf("process '%s' is already starting, please wait or stop first", s.spec.Name)
 		case len(s.stops) > 0 || !s.want && !s.ended():
 			// Accepting it would leave the waiting stop without an answer.
 			reply <- fmt.Errorf("process '%s' is currently stopping, please wait for stop to complete", s.spec.Name)
+		case s.alive() && join:
+			reply <- nil
 		case s.alive():
 			reply <- fmt.Errorf("process '%s' is already running (PID: %d)", s.spec.Name, s.current.PID())
 		default:

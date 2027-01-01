@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/loykin/provisr/core/internal/command"
@@ -67,14 +68,53 @@ func (s *Supervisor) runHook(ctx context.Context, spec process.Spec, hook proces
 		return err
 	}
 	if hook.RunMode == process.RunModeAsync {
-		go func() {
-			if err := waitHook(context.Background(), i, hook.Timeout); err != nil {
+		s.async.watch(func(ctx context.Context) {
+			if err := waitHook(ctx, i, hook.Timeout); err != nil {
 				slog.Warn("Async hook failed", "process", spec.Name, "hook", hook.Name, "error", err)
 			}
-		}()
+		})
 		return nil
 	}
 	return waitHook(ctx, i, hook.Timeout)
+}
+
+// asyncHooks looks after the hooks that no start or stop waits for. They may
+// outlive their process, as an async post_stop hook has to, but not provisr.
+type asyncHooks struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu      sync.Mutex // no hook is added once end waits
+	ended   bool
+	running sync.WaitGroup
+}
+
+func newAsyncHooks() *asyncHooks {
+	a := &asyncHooks{}
+	a.ctx, a.cancel = context.WithCancel(context.Background())
+	return a
+}
+
+// watch runs f, which has to end the hook when its context is canceled.
+func (a *asyncHooks) watch(f func(context.Context)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ended {
+		go f(a.ctx)
+		return
+	}
+	a.running.Go(func() { f(a.ctx) })
+}
+
+// end lets the hooks finish, and stops those that still run after wait.
+func (a *asyncHooks) end(wait time.Duration) {
+	a.mu.Lock()
+	a.ended = true
+	a.mu.Unlock()
+	late := time.AfterFunc(wait, a.cancel)
+	defer late.Stop()
+	a.running.Wait()
+	a.cancel()
 }
 
 func waitHook(ctx context.Context, i *instance.Instance, timeout time.Duration) error {

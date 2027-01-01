@@ -61,27 +61,8 @@ func verifyAndCleanupProcesses(t *testing.T, mgr *provisr.Manager, processNames 
 	}
 }
 
-// TestStartFromSpecs_WithPriority tests that startFromSpecs respects priority ordering
-func TestStartFromSpecs_WithPriority(t *testing.T) {
-	mgr := provisr.New()
-
-	// Create test specs with priorities
-	specs := []provisr.Spec{
-		{Name: "worker", Command: "sleep 2", Priority: 20},
-		{Name: "database", Command: "sleep 2", Priority: 1},
-		{Name: "api", Command: "sleep 2", Priority: 10},
-	}
-
-	// Start processes using startFromSpecs (which should sort by priority)
-	if err := startFromSpecs(mgr, specs); err != nil {
-		t.Fatalf("startFromSpecs failed: %v", err)
-	}
-
-	verifyAndCleanupProcesses(t, mgr, []string{"worker", "database", "api"})
-}
-
-// TestStartFromSpecs_PriorityWithInstances tests priority ordering with multiple instances
-func TestStartFromSpecs_PriorityWithInstances(t *testing.T) {
+// TestApplyConfig_PriorityWithInstances tests priority ordering with multiple instances
+func TestApplyConfig_PriorityWithInstances(t *testing.T) {
 	mgr := provisr.New()
 
 	specs := []provisr.Spec{
@@ -101,8 +82,8 @@ func TestStartFromSpecs_PriorityWithInstances(t *testing.T) {
 		},
 	}
 
-	if err := startFromSpecs(mgr, specs); err != nil {
-		t.Fatalf("startFromSpecs failed: %v", err)
+	if err := mgr.ApplyConfig(specs); err != nil {
+		t.Fatalf("ApplyConfig failed: %v", err)
 	}
 
 	// Give processes time to start
@@ -190,8 +171,8 @@ priority = 10
 	}
 
 	mgr := provisr.New()
-	if err := startFromSpecs(mgr, config.Specs); err != nil {
-		t.Fatalf("startFromSpecs failed: %v", err)
+	if err := mgr.ApplyConfig(config.Specs); err != nil {
+		t.Fatalf("ApplyConfig failed: %v", err)
 	}
 
 	verifyAndCleanupProcesses(t, mgr, []string{"early", "main-service", "late"})

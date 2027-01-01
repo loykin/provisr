@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
@@ -18,22 +17,6 @@ func applyGlobalEnvFromFlags(mgr *provisr.Manager, useOSEnv bool, envKVs []strin
 	if len(envKVs) > 0 {
 		mgr.SetGlobalEnv(envKVs)
 	}
-}
-
-func startFromSpecs(mgr *provisr.Manager, specs []provisr.Spec) error {
-	// Simple priority sort
-	sortedSpecs := make([]provisr.Spec, len(specs))
-	copy(sortedSpecs, specs)
-	sort.SliceStable(sortedSpecs, func(i, j int) bool {
-		return sortedSpecs[i].Priority < sortedSpecs[j].Priority
-	})
-
-	for _, sp := range sortedSpecs {
-		if err := mgr.Register(sp); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func statusesByBase(mgr *provisr.Manager, specs []provisr.Spec) map[string][]provisr.Status {

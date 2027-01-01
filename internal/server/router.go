@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -206,68 +209,36 @@ func (r *Router) Handler() http.Handler {
 	return g
 }
 
-// NewServer starts a standalone HTTP server using this router.
-// The returned function can be called to shutdown the server immediately
-// by closing the listener via http.Server's Close.
-func NewServer(serverConfig config.ServerConfig, mgr *core.Manager, cronScheduler *core.CronScheduler) (*http.Server, error) {
-	return NewServerWithHistoryReader(serverConfig, mgr, cronScheduler, nil, "")
+// Server is an HTTP or HTTPS server that has its port, but does not answer
+// before Start. Everything that can go wrong with it has been tried by then.
+type Server struct {
+	*http.Server
+	listener net.Listener
 }
 
-// NewServerWithHistoryReader starts an HTTP server with a history reader
-// supplied by the composition root.
-func NewServerWithHistoryReader(serverConfig config.ServerConfig, mgr *core.Manager, cronScheduler *core.CronScheduler, historyReader corehistory.Reader, programsDirectory string) (*http.Server, error) {
-	r, err := newRouterFromConfig(mgr, serverConfig.BasePath, serverConfig.Auth, programsDirectory, cronScheduler, historyReader)
-	if err != nil {
-		return nil, err
-	}
-	server := &http.Server{
-		Addr:              serverConfig.Listen,
-		Handler:           r.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-	if r.authService != nil {
-		server.RegisterOnShutdown(func() { _ = r.authService.Close() })
-	}
-
-	// Start the server in a goroutine and handle potential errors
-	serverErrCh := make(chan error, 1)
-	go func() {
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErrCh <- err
-		}
-		close(serverErrCh)
-	}()
-
-	// Give the server a moment to start and catch immediate errors
-	select {
-	case err := <-serverErrCh:
-		if err != nil {
-			return nil, err
-		}
-	case <-time.After(100 * time.Millisecond):
-		// Server started successfully or no immediate error
-	}
-
-	return server, nil
-}
-
-// NewTLSServerWithHistoryReader is the TLS equivalent of
-// NewServerWithHistoryReader.
-func NewTLSServerWithHistoryReader(serverConfig config.ServerConfig, mgr *core.Manager, cronScheduler *core.CronScheduler, historyReader corehistory.Reader, programsDirectory string) (*http.Server, error) {
-	r, err := newRouterFromConfig(mgr, serverConfig.BasePath, serverConfig.Auth, programsDirectory, cronScheduler, historyReader)
-	if err != nil {
-		return nil, err
-	}
-
-	// Setup TLS configuration
+// Listen prepares a server and opens its port. It uses HTTPS if serverConfig
+// enables TLS.
+func Listen(serverConfig config.ServerConfig, mgr *core.Manager, cronScheduler *core.CronScheduler, historyReader corehistory.Reader, programsDirectory string) (*Server, error) {
 	tlsConfig, err := tlsutil.SetupTLS(serverConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to setup TLS: %w", err)
 	}
-
+	address := serverConfig.Listen
+	if address == "" {
+		address = ":http"
+		if tlsConfig != nil {
+			address = ":https"
+		}
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	r, err := newRouterFromConfig(mgr, serverConfig.BasePath, serverConfig.Auth, programsDirectory, cronScheduler, historyReader)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
 	server := &http.Server{
 		Addr:              serverConfig.Listen,
 		Handler:           r.Handler(),
@@ -280,35 +251,54 @@ func NewTLSServerWithHistoryReader(serverConfig config.ServerConfig, mgr *core.M
 	if r.authService != nil {
 		server.RegisterOnShutdown(func() { _ = r.authService.Close() })
 	}
+	return &Server{Server: server, listener: listener}, nil
+}
 
-	// Start the server in a goroutine and handle potential errors
-	serverErrCh := make(chan error, 1)
+// Start answers requests, in the background.
+func (s *Server) Start() {
 	go func() {
 		var err error
-		if tlsConfig != nil {
-			// Use HTTPS
-			err = server.ListenAndServeTLS("", "")
+		if s.TLSConfig != nil {
+			err = s.ServeTLS(s.listener, "", "")
 		} else {
-			// Use HTTP
-			err = server.ListenAndServe()
+			err = s.Serve(s.listener)
 		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErrCh <- err
+			slog.Error("Server stopped answering", "address", s.Addr, "error", err)
 		}
-		close(serverErrCh)
 	}()
+}
 
-	// Give the server a moment to start and catch immediate errors
-	select {
-	case err := <-serverErrCh:
-		if err != nil {
-			return nil, err
-		}
-	case <-time.After(100 * time.Millisecond):
-		// Server started successfully or no immediate error
+// Shutdown ends the server, whether it was started or not.
+func (s *Server) Shutdown(ctx context.Context) error {
+	err := s.Server.Shutdown(ctx)
+	_ = s.listener.Close() // closed already if it was started
+	return err
+}
+
+// NewServer starts a standalone HTTP server using this router.
+// The returned function can be called to shutdown the server immediately
+// by closing the listener via http.Server's Close.
+func NewServer(serverConfig config.ServerConfig, mgr *core.Manager, cronScheduler *core.CronScheduler) (*http.Server, error) {
+	return NewServerWithHistoryReader(serverConfig, mgr, cronScheduler, nil, "")
+}
+
+// NewServerWithHistoryReader starts an HTTP server with a history reader
+// supplied by the composition root.
+func NewServerWithHistoryReader(serverConfig config.ServerConfig, mgr *core.Manager, cronScheduler *core.CronScheduler, historyReader corehistory.Reader, programsDirectory string) (*http.Server, error) {
+	serverConfig.TLS = nil
+	return NewTLSServerWithHistoryReader(serverConfig, mgr, cronScheduler, historyReader, programsDirectory)
+}
+
+// NewTLSServerWithHistoryReader is the TLS equivalent of
+// NewServerWithHistoryReader.
+func NewTLSServerWithHistoryReader(serverConfig config.ServerConfig, mgr *core.Manager, cronScheduler *core.CronScheduler, historyReader corehistory.Reader, programsDirectory string) (*http.Server, error) {
+	server, err := Listen(serverConfig, mgr, cronScheduler, historyReader, programsDirectory)
+	if err != nil {
+		return nil, err
 	}
-
-	return server, nil
+	server.Start()
+	return server.Server, nil
 }
 
 // --- APIEndpoints Individual Handler Registration ---
