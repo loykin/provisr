@@ -216,19 +216,19 @@ func FuzzPatternMatching(f *testing.F) {
 	})
 }
 
-// safeFuzzCommand는 fuzz 입력을 미리 정해 둔 안전한 명령 중 하나로 바꾼다.
-// Manager는 Command를 실제로 실행하므로, 무작위 문자열을 그대로 넘기면 테스트를
-// 돌리는 머신(CI runner 포함)이 죽을 수 있다. 임의 문자열의 파싱은 명령을 실행하지
-// 않는 process.FuzzBuildCommand가 검사한다.
+// safeFuzzCommand turns the fuzz input into one of a few commands known to be safe.
+// The Manager really runs its Command, so a random string could take down the
+// machine that runs the test, CI runners included. Parsing of arbitrary strings is
+// covered by process.FuzzBuildCommand, which runs nothing.
 func safeFuzzCommand(input string) string {
 	if strings.TrimSpace(input) == "" {
-		return input // 빈 명령은 실행 전에 Validate가 거부한다
+		return input // Validate refuses an empty command before it runs
 	}
 	commands := []string{
 		getTrueCommand(),
 		getSimpleTestCommand("test"),
 		getTestCommand("test", 1),
-		"provisr-fuzz-nonexistent-command", // 시작 실패 경로
+		"provisr-fuzz-nonexistent-command", // the path of a failed start
 	}
 	return commands[len(input)%len(commands)]
 }

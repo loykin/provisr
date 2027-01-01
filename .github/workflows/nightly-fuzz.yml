@@ -68,8 +68,8 @@ jobs:
           go test ./core/internal/command -run=^$ -fuzz=FuzzParseExplicitShell -fuzztime=2m
 
           # core/internal/manager fuzz functions
-          # 프로세스 실행 타이밍 때문에 coverage가 매번 달라서, 기본 최소화(입력당 60초)를
-          # 그대로 두면 fuzzing 시간을 거의 다 써 버린다. 그래서 횟수를 제한한다.
+          # The timing of processes makes the coverage differ on every run, so the default
+          # minimization (60s per input) would use up most of the fuzzing time. Limit it.
           echo "Running fuzz on ./core/internal/manager (FuzzManagerConcurrentOperations)"
           go test ./core/internal/manager -run=^$ -fuzz=FuzzManagerConcurrentOperations -fuzztime=5m -fuzzminimizetime=5x
 
