@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -841,5 +842,35 @@ func TestLoadConfig_CronJobIsNotAProcess(t *testing.T) {
 		if job.InlineConfig != (i == 0) {
 			t.Errorf("%s: InlineConfig = %v", job.Name, job.InlineConfig)
 		}
+	}
+}
+
+// The API accepts a process that only has args, so its program file must load.
+func TestLoadConfig_ProcessNeedsCommandOrArgs(t *testing.T) {
+	load := func(t *testing.T, spec string) (*LoadedConfig, error) {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "programs"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range map[string]string{
+			"config.toml":       "pid_dir = \"run\"\n",
+			"programs/web.json": `{"type":"process","spec":{"name":"web"` + spec + `}}`,
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return LoadConfig(filepath.Join(dir, "config.toml"))
+	}
+
+	cfg, err := load(t, `,"command":"","args":["echo","a b"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Specs) != 1 || !slices.Equal(cfg.Specs[0].Args, []string{"echo", "a b"}) {
+		t.Errorf("processes = %+v, want web with its args", cfg.Specs)
+	}
+	if _, err := load(t, ""); err == nil || !strings.Contains(err.Error(), "requires command or args") {
+		t.Errorf("neither command nor args must be refused, got %v", err)
 	}
 }

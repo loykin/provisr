@@ -205,9 +205,6 @@ func decodeProcessEntry(pc ProcessConfig, ctx string) (*core.Spec, *core.CronJob
 		if strings.TrimSpace(sp.Name) == "" {
 			return nil, nil, fmt.Errorf("%s: process requires name", ctx)
 		}
-		if strings.TrimSpace(sp.Command) == "" {
-			return nil, nil, fmt.Errorf("%s: process %q requires command", ctx, sp.Name)
-		}
 		return &sp, nil, nil
 	case "cron", "cronjob":
 		jb, err := decodeTo[core.CronJob](pc.Spec)
