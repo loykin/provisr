@@ -127,6 +127,7 @@ func TestProcedure_ProcessThatCannotBeKilledIsNotEnded(t *testing.T) {
 			t.Fatal("reported as ended while it runs")
 		default:
 		}
+		synctest.Wait() // the instance is done with the fake for now
 		p.onKill = exitAll
 		if err := i.Stop(0); err != nil {
 			t.Fatalf("second Stop: %v", err)
