@@ -52,8 +52,15 @@ type Spec struct {
 	InlineConfig bool `json:"-" mapstructure:"-"`
 }
 
+// MaxInstances is the most instances one spec may ask for. The number comes from
+// requests and files, and every instance costs a process and memory.
+const MaxInstances = 1000
+
 // Validate enforces Spec invariants.
 func (s *Spec) Validate() error {
+	if s.Instances > MaxInstances {
+		return fmt.Errorf("process %q: instances must not exceed %d, got %d", s.Name, MaxInstances, s.Instances)
+	}
 	// Basic required fields
 	if strings.TrimSpace(s.Name) == "" {
 		return fmt.Errorf("process requires name")

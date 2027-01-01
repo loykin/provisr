@@ -14,8 +14,8 @@ func (s *Spec) Expand() []Spec {
 	if s.Instances <= 1 {
 		return []Spec{*s.DeepCopy()}
 	}
-	specs := make([]Spec, s.Instances)
-	for i := range specs {
+	var specs []Spec
+	for i := range s.Instances {
 		suffix := "-" + strconv.Itoa(i+1)
 		one := s.DeepCopy()
 		one.Name += suffix
@@ -23,7 +23,7 @@ func (s *Spec) Expand() []Spec {
 		one.PIDFile = suffixFile(one.PIDFile, suffix)
 		one.Log.File.StdoutPath = suffixFile(one.Log.File.StdoutPath, suffix)
 		one.Log.File.StderrPath = suffixFile(one.Log.File.StderrPath, suffix)
-		specs[i] = *one
+		specs = append(specs, *one)
 	}
 	return specs
 }

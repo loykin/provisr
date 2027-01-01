@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -631,16 +632,31 @@ func bindAndValidateSpec(c *gin.Context) (spec core.Spec, ok bool) {
 // those files behind on unregister/update instead of touching them.
 var programFileExtensions = []string{".json", ".toml", ".yaml", ".yml"}
 
+// programFilePath returns where the program file for name with this extension
+// belongs. It is the only place that builds such a path. ok is false for a name
+// that would lead out of the programs directory itself: not every caller has a
+// name from a validated request body, some take it from the URL or a config file.
+func (r *Router) programFilePath(name, ext string) (path string, ok bool) {
+	file := name + ext
+	if strings.ContainsAny(file, `/\`) || !filepath.IsLocal(file) {
+		return "", false
+	}
+	return filepath.Join(r.programsDir, file), true
+}
+
 // existingProgramFilePath returns the path of the on-disk program file for
 // name, checking every extension loadProgramEntries supports. ok is false if
-// no programs directory is configured or no such file exists under any
-// supported extension.
+// no programs directory is configured, name cannot have a program file, or no
+// such file exists under any supported extension.
 func (r *Router) existingProgramFilePath(name string) (string, bool) {
 	if r.programsDir == "" {
 		return "", false
 	}
 	for _, ext := range programFileExtensions {
-		path := filepath.Join(r.programsDir, name+ext)
+		path, ok := r.programFilePath(name, ext)
+		if !ok {
+			return "", false
+		}
 		if _, err := os.Stat(path); err == nil {
 			return path, true
 		}
@@ -735,6 +751,10 @@ func (r *Router) writeProgramFile(name, kind string, spec any) error {
 	if r.programsDir == "" {
 		return nil
 	}
+	path, ok := r.programFilePath(name, ".json")
+	if !ok {
+		return fmt.Errorf("the name %q cannot be used for a program file", name)
+	}
 	if err := os.MkdirAll(r.programsDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create programs directory: %w", err)
 	}
@@ -746,7 +766,6 @@ func (r *Router) writeProgramFile(name, kind string, spec any) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal program file: %w", err)
 	}
-	path := filepath.Join(r.programsDir, name+".json")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		return fmt.Errorf("failed to write program file: %w", err)
 	}

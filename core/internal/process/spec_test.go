@@ -289,3 +289,14 @@ func TestBuildCommand_ArgsTakesPrecedenceOverCommand(t *testing.T) {
 		t.Errorf("expected Args to take precedence, got path %q", cmd.Path)
 	}
 }
+
+func TestSpec_ValidateInstances(t *testing.T) {
+	spec := Spec{Name: "web", Command: "true", Instances: MaxInstances}
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("%d instances must be allowed: %v", spec.Instances, err)
+	}
+	spec.Instances++
+	if err := spec.Validate(); err == nil || !strings.Contains(err.Error(), "instances") {
+		t.Fatalf("%d instances must be refused, got %v", spec.Instances, err)
+	}
+}

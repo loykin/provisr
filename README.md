@@ -434,7 +434,7 @@ has not caught up 5 seconds after `provisr serve` stopped its processes.
 
 With `instances = 3` the process `web` runs as `web-1`, `web-2` and `web-3`. Each
 one has files of its own: `web.pid` becomes `web-1.pid`, and a log file set with
-`stdout = "out.log"` becomes `out-1.log`.
+`stdout = "out.log"` becomes `out-1.log`. A process may have up to 1000 instances.
 
 In the HTTP API, `base=web` means exactly these instances. Use a pattern such as
 `wildcard=web*` for everything that starts with `web`. Unregistering one instance
