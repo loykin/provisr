@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,6 +32,23 @@ func (m *Manager) CreateJob(spec Spec) (*Job, error) {
 		return nil, fmt.Errorf("invalid job spec: %w", err)
 	}
 	return m.replace(nil, spec)
+}
+
+// Run creates a job and returns once it is over. It stops the job when ctx is
+// canceled. The finished job stays in the list. An error means that the job was
+// not created, or that one of its processes did not end.
+func (m *Manager) Run(ctx context.Context, spec Spec) (JobStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return JobStatus{}, err
+	}
+	j, err := m.CreateJob(spec)
+	if err != nil {
+		return JobStatus{}, err
+	}
+	release := context.AfterFunc(ctx, func() { _ = j.Stop() })
+	defer release()
+	<-j.Done()
+	return j.GetStatus(), j.Stop()
 }
 
 // replace starts spec in place of old, which is nil if the name must be free.

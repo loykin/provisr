@@ -1245,20 +1245,33 @@ func (r *Router) handleCreateCronJob(c *gin.Context) {
 		writeJSON(c, http.StatusBadRequest, errorResp{Error: fmt.Sprintf("cronjob %q is already registered", spec.Name)})
 		return
 	}
+	if err := spec.Validate(); err != nil {
+		writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
+		return
+	}
+	backup, err := r.backupProgramFile(spec.Name)
+	if err != nil {
+		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
+		return
+	}
 	// Persist before scheduling, same rationale as handleRegister.
 	if err := r.persistCronJobFile(spec); err != nil {
 		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
 		return
 	}
 	if err := r.cronScheduler.Add(spec); err != nil {
+		if restoreErr := r.restoreProgramFile(spec.Name, backup); restoreErr != nil {
+			writeJSON(c, http.StatusInternalServerError, errorResp{Error: fmt.Sprintf("%v; rollback failed: %v", err, restoreErr)})
+			return
+		}
 		writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
 		return
 	}
 	writeJSON(c, http.StatusOK, okResp{OK: true})
 }
 
-// handleUpdateCronJob replaces an already-registered cronjob's spec,
-// stopping the old schedule and starting the new one immediately.
+// handleUpdateCronJob changes an already-registered cronjob's spec. It applies
+// from the next run on.
 func (r *Router) handleUpdateCronJob(c *gin.Context) {
 	name := c.Param("name")
 	spec, ok := bindAndValidateCronJob(c)

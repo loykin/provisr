@@ -229,3 +229,22 @@ func TestInlineConfiguredInstancesAreBlocked(t *testing.T) {
 		t.Errorf("update: expected 409, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// A rejected cronjob must not leave a file that keeps provisr from starting.
+func TestRejectedCronJobLeavesNoFile(t *testing.T) {
+	zone := "Nowhere/Town"
+	for name, spec := range map[string]core.CronJob{
+		"schedule": {Schedule: "nonsense"},
+		"zone":     {Schedule: "@every 1h", TimeZone: &zone},
+	} {
+		dir := t.TempDir()
+		r, _ := setupCronRouter(t, dir)
+		spec.Name, spec.JobTemplate = "bad", core.JobSpec{Name: "bad", Command: "true"}
+		if rec := doReq(t, r.Handler(), http.MethodPost, "/cronjobs", spec); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body.String())
+		}
+		if files, _ := os.ReadDir(dir); len(files) != 0 {
+			t.Errorf("%s: %d files left", name, len(files))
+		}
+	}
+}

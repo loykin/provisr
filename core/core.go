@@ -327,8 +327,8 @@ func (s *CronScheduler) History(name string) ([]CronJobHistoryEntry, bool) {
 	return out, true
 }
 
-// Update replaces a cronjob's spec, stopping the old schedule and starting
-// the new one (equivalent to Delete+Add under the same name).
+// Update changes a cronjob's spec. A job that is running finishes with the old
+// one, and the history is kept.
 func (s *CronScheduler) Update(name string, j CronJob) error {
 	return s.inner.UpdateCronJob(name, j)
 }
@@ -349,6 +349,5 @@ func (s *CronScheduler) Trigger(name string) error {
 	if !ok {
 		return fmt.Errorf("cronjob %q not found", name)
 	}
-	cj.TriggerNow()
-	return nil
+	return cj.TriggerNow()
 }

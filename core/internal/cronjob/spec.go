@@ -2,7 +2,9 @@ package cronjob
 
 import (
 	"fmt"
+	"slices"
 	"time"
+	_ "time/tzdata" // Windows has no time zone database of its own
 
 	"github.com/loykin/provisr/core/internal/job"
 	"github.com/loykin/provisr/core/internal/process"
@@ -67,6 +69,32 @@ func (s *CronJobSpec) GetDefaults() {
 	s.JobTemplate.GetDefaults()
 }
 
+// timetable is a schedule in its time zone.
+type timetable struct {
+	schedule cron.Schedule
+	zone     *time.Location
+}
+
+func (t timetable) after(now time.Time) time.Time { return t.schedule.Next(now.In(t.zone)) }
+
+// parser accepts the usual five fields, and one for seconds in front of them.
+var parser = cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
+// timetable reads the schedule. It is the only place that does.
+func (s *CronJobSpec) timetable() (timetable, error) {
+	schedule, err := parser.Parse(s.Schedule)
+	if err != nil {
+		return timetable{}, fmt.Errorf("invalid cron schedule %q: %w", s.Schedule, err)
+	}
+	zone := time.Local
+	if s.TimeZone != nil && *s.TimeZone != "" {
+		if zone, err = time.LoadLocation(*s.TimeZone); err != nil {
+			return timetable{}, fmt.Errorf("invalid time_zone %q: %w", *s.TimeZone, err)
+		}
+	}
+	return timetable{schedule, zone}, nil
+}
+
 // Validate validates the cronjob spec
 func (s *CronJobSpec) Validate() error {
 	if s.Name == "" {
@@ -76,10 +104,8 @@ func (s *CronJobSpec) Validate() error {
 		return fmt.Errorf("cronjob schedule is required")
 	}
 
-	// Validate cron expression
-	parser := cron.NewParser(cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
-	if _, err := parser.Parse(s.Schedule); err != nil {
-		return fmt.Errorf("invalid cron schedule %q: %w", s.Schedule, err)
+	if _, err := s.timetable(); err != nil {
+		return err
 	}
 
 	// Validate concurrency policy. Empty is accepted here (meaning "unset")
@@ -119,16 +145,16 @@ func (s *CronJobSpec) CreateJobFromTemplate(jobName string) job.Spec {
 
 		// Merge CronJob-level hooks (CronJob hooks take precedence)
 		if len(s.Lifecycle.PreStart) > 0 {
-			mergedLifecycle.PreStart = append(s.Lifecycle.PreStart, mergedLifecycle.PreStart...)
+			mergedLifecycle.PreStart = slices.Concat(s.Lifecycle.PreStart, mergedLifecycle.PreStart)
 		}
 		if len(s.Lifecycle.PostStart) > 0 {
-			mergedLifecycle.PostStart = append(mergedLifecycle.PostStart, s.Lifecycle.PostStart...)
+			mergedLifecycle.PostStart = slices.Concat(mergedLifecycle.PostStart, s.Lifecycle.PostStart)
 		}
 		if len(s.Lifecycle.PreStop) > 0 {
-			mergedLifecycle.PreStop = append(s.Lifecycle.PreStop, mergedLifecycle.PreStop...)
+			mergedLifecycle.PreStop = slices.Concat(s.Lifecycle.PreStop, mergedLifecycle.PreStop)
 		}
 		if len(s.Lifecycle.PostStop) > 0 {
-			mergedLifecycle.PostStop = append(mergedLifecycle.PostStop, s.Lifecycle.PostStop...)
+			mergedLifecycle.PostStop = slices.Concat(mergedLifecycle.PostStop, s.Lifecycle.PostStop)
 		}
 
 		jobSpec.Lifecycle = mergedLifecycle

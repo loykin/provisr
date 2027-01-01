@@ -479,8 +479,16 @@ CronJobs schedule Jobs to run periodically with support for:
 | `suspend`                       | bool    | Pause scheduling (default: false)                  |
 | `successful_jobs_history_limit` | int32   | Keep successful jobs (default: 3)                  |
 | `failed_jobs_history_limit`     | int32   | Keep failed jobs (default: 1)                      |
-| `starting_deadline_seconds`     | int64   | Start deadline for missed schedules                |
-| `time_zone`                     | string  | Timezone for schedule (default: UTC)               |
+| `starting_deadline_seconds`     | int64   | Skip a run that would start later than this        |
+| `time_zone`                     | string  | Timezone for schedule (default: local time)        |
+
+An update applies from the next run on; a job that is running finishes with the
+old settings. Deleting a cronjob stops its jobs and removes them, including the
+finished ones. Jobs beyond the history limits are removed as well.
+
+With `Replace` the next job starts once the previous one has ended. With `Forbid`
+a manual trigger fails while a job is running. Runs that were due while provisr
+was not running are not made up for.
 
 #### Schedule Examples
 
@@ -489,6 +497,7 @@ CronJobs schedule Jobs to run periodically with support for:
 "0 2 * * *"        # Daily at 2 AM
 "0 */4 * * *"      # Every 4 hours
 "0 9 * * 1-5"      # Weekdays at 9 AM
+"*/30 * * * * *"   # Every 30 seconds (optional field for seconds)
 
 # @every shortcuts
 "@every 30s"       # Every 30 seconds

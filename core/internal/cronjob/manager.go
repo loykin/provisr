@@ -1,74 +1,64 @@
 package cronjob
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 
 	"github.com/loykin/provisr/core/observability"
 )
 
-// Manager manages cronjobs
+// Manager finds cronjobs by name. Its lock only guards the map: nobody waits for
+// a job while holding it.
 type Manager struct {
-	mu        sync.RWMutex
-	cronJobs  map[string]*CronJob
-	jobRunner JobRunner
+	jobs JobRunner
+
+	mu       sync.RWMutex
+	cronJobs map[string]*CronJob
+	closed   bool
 }
 
-// NewManagerWithJobManager creates a cronjob manager backed by a shared job
-// manager, so scheduled jobs and ad-hoc jobs are visible through the same
-// workload inventory.
-func NewManager(jobRunner JobRunner) *Manager {
-	return &Manager{
-		cronJobs:  make(map[string]*CronJob),
-		jobRunner: jobRunner,
-	}
+// NewManager creates a cronjob manager backed by a shared job manager, so
+// scheduled jobs and ad-hoc jobs are visible through the same inventory.
+func NewManager(jobs JobRunner) *Manager {
+	return &Manager{jobs: jobs, cronJobs: make(map[string]*CronJob)}
 }
 
 // CreateCronJob creates and starts a new cronjob
 func (m *Manager) CreateCronJob(spec CronJobSpec) (*CronJob, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	// Apply defaults (e.g. ConcurrencyPolicy) before validating: an omitted
-	// concurrency_policy is legitimate input and shouldn't fail validation,
-	// which checks the field against a fixed set of allowed values.
-	spec.GetDefaults()
-
-	// Validate spec
-	if err := spec.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid cronjob spec: %w", err)
+	if m.closed {
+		return nil, errors.New("cronjob manager is shut down")
 	}
-
-	// Check for duplicate name
 	if _, exists := m.cronJobs[spec.Name]; exists {
 		return nil, fmt.Errorf("cronjob %q already exists", spec.Name)
 	}
-
-	// Create cronjob
-	cronJob := NewCronJob(spec, m.jobRunner)
-	m.cronJobs[spec.Name] = cronJob
-
-	// Start cronjob
-	if err := cronJob.Start(); err != nil {
-		delete(m.cronJobs, spec.Name)
-		return nil, fmt.Errorf("failed to start cronjob: %w", err)
+	c, err := NewCronJob(spec, m.jobs)
+	if err != nil {
+		return nil, fmt.Errorf("invalid cronjob spec: %w", err)
 	}
-
-	// Update metrics
-	m.jobRunner.Observe(observability.Event{Kind: observability.CronJobActivated, Name: spec.Name})
-
+	m.cronJobs[spec.Name] = c
+	m.jobs.Observe(observability.Event{Kind: observability.CronJobActivated, Name: spec.Name})
 	slog.Info("CronJob created and started", "name", spec.Name, "schedule", spec.Schedule)
-	return cronJob, nil
+	return c, nil
 }
 
 // GetCronJob retrieves a cronjob by name
 func (m *Manager) GetCronJob(name string) (*CronJob, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	cronJob, exists := m.cronJobs[name]
-	return cronJob, exists
+	c, exists := m.cronJobs[name]
+	return c, exists
+}
+
+func (m *Manager) find(name string) (*CronJob, error) {
+	c, exists := m.GetCronJob(name)
+	if !exists {
+		return nil, fmt.Errorf("cronjob %q not found", name)
+	}
+	return c, nil
 }
 
 // ListCronJobs returns all cronjobs
@@ -77,154 +67,102 @@ func (m *Manager) ListCronJobs() map[string]*CronJob {
 	defer m.mu.RUnlock()
 
 	cronJobs := make(map[string]*CronJob)
-	for name, cronJob := range m.cronJobs {
-		cronJobs[name] = cronJob
+	for name, c := range m.cronJobs {
+		cronJobs[name] = c
 	}
 	return cronJobs
 }
 
-// UpdateCronJob updates a cronjob specification
+// GetCronJobStatus returns status for all cronjobs
+func (m *Manager) GetCronJobStatus() map[string]CronJobStatus {
+	status := make(map[string]CronJobStatus)
+	for name, c := range m.ListCronJobs() {
+		status[name] = c.GetStatus()
+	}
+	return status
+}
+
+// UpdateCronJob changes the spec of a cronjob. Nothing changes if the new one is
+// invalid. Running jobs finish with the old spec.
 func (m *Manager) UpdateCronJob(name string, spec CronJobSpec) error {
-	m.mu.RLock()
-	cronJob, exists := m.cronJobs[name]
-	m.mu.RUnlock()
-
-	if !exists {
-		return fmt.Errorf("cronjob %q not found", name)
+	c, err := m.find(name)
+	if err != nil {
+		return err
 	}
-
-	// Stop the old cronjob
-	cronJob.Stop()
-
-	// Create new cronjob with updated spec
-	m.mu.Lock()
-	newCronJob := NewCronJob(spec, m.jobRunner)
-	m.cronJobs[name] = newCronJob
-	m.mu.Unlock()
-
-	// Start the new cronjob
-	if err := newCronJob.Start(); err != nil {
-		return fmt.Errorf("failed to start updated cronjob: %w", err)
+	if spec.Name != name {
+		return fmt.Errorf("cronjob name cannot be changed from %q to %q", name, spec.Name)
 	}
-
+	if err := c.Update(spec); err != nil {
+		return fmt.Errorf("update cronjob %q: %w", name, err)
+	}
 	slog.Info("CronJob updated", "name", name)
 	return nil
 }
 
 // SuspendCronJob suspends a cronjob
 func (m *Manager) SuspendCronJob(name string) error {
-	m.mu.RLock()
-	cronJob, exists := m.cronJobs[name]
-	m.mu.RUnlock()
-
-	if !exists {
-		return fmt.Errorf("cronjob %q not found", name)
+	c, err := m.find(name)
+	if err != nil {
+		return err
 	}
-
-	cronJob.Suspend()
-	return nil
+	return c.Suspend()
 }
 
 // ResumeCronJob resumes a cronjob
 func (m *Manager) ResumeCronJob(name string) error {
-	m.mu.RLock()
-	cronJob, exists := m.cronJobs[name]
-	m.mu.RUnlock()
-
-	if !exists {
-		return fmt.Errorf("cronjob %q not found", name)
+	c, err := m.find(name)
+	if err != nil {
+		return err
 	}
-
-	return cronJob.Resume()
+	return c.Resume()
 }
 
-// DeleteCronJob deletes a cronjob
+// DeleteCronJob stops a cronjob and its jobs, and removes them. An error means
+// that a process did not end; it can still be found among the processes.
 func (m *Manager) DeleteCronJob(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	cronJob, exists := m.cronJobs[name]
-	if !exists {
-		return fmt.Errorf("cronjob %q not found", name)
+	c, err := m.find(name)
+	if err != nil {
+		return err
 	}
+	err = c.Stop()
 
-	// Stop cronjob
-	cronJob.Stop()
-
-	delete(m.cronJobs, name)
-
-	// Update metrics
-	m.jobRunner.Observe(observability.Event{Kind: observability.CronJobDeactivated, Name: name})
-
-	slog.Info("CronJob deleted", "name", name)
+	m.mu.Lock()
+	found := m.cronJobs[name] == c
+	if found {
+		delete(m.cronJobs, name)
+	}
+	m.mu.Unlock()
+	if found {
+		m.jobs.Observe(observability.Event{Kind: observability.CronJobDeactivated, Name: name})
+		slog.Info("CronJob deleted", "name", name)
+	}
+	if err != nil {
+		return fmt.Errorf("cronjob %q was deleted: %w", name, err)
+	}
 	return nil
 }
 
-// GetCronJobsByPattern returns cronjobs matching a pattern
-func (m *Manager) GetCronJobsByPattern(pattern string) map[string]*CronJob {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	cronJobs := make(map[string]*CronJob)
-	for name, cronJob := range m.cronJobs {
-		if matchesPattern(name, pattern) {
-			cronJobs[name] = cronJob
-		}
-	}
-	return cronJobs
-}
-
-// Shutdown gracefully shuts down the cronjob manager
+// Shutdown stops all cronjobs at the same time. None can be created afterwards.
 func (m *Manager) Shutdown() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	cronJobs := m.cronJobs
+	m.cronJobs, m.closed = make(map[string]*CronJob), true
+	m.mu.Unlock()
 
-	var errors []string
-
-	// Stop all cronjobs
-	for name, cronJob := range m.cronJobs {
-		cronJob.Stop()
-		slog.Info("Stopped cronjob during shutdown", "name", name)
+	var (
+		stopping sync.WaitGroup
+		mu       sync.Mutex
+		errs     []error
+	)
+	for name, c := range cronJobs {
+		stopping.Go(func() {
+			if err := c.Stop(); err != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				errs = append(errs, fmt.Errorf("stop cronjob %q: %w", name, err))
+			}
+		})
 	}
-
-	// Clear map
-	m.cronJobs = make(map[string]*CronJob)
-
-	if len(errors) > 0 {
-		return fmt.Errorf("shutdown errors: %s", strings.Join(errors, "; "))
-	}
-
-	slog.Info("CronJob manager shutdown completed")
-	return nil
-}
-
-// GetCronJobStatus returns status for all cronjobs
-func (m *Manager) GetCronJobStatus() map[string]CronJobStatus {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	status := make(map[string]CronJobStatus)
-	for name, cronJob := range m.cronJobs {
-		status[name] = cronJob.GetStatus()
-	}
-	return status
-}
-
-// matchesPattern checks if a name matches a simple pattern
-func matchesPattern(name, pattern string) bool {
-	if pattern == "*" {
-		return true
-	}
-	if strings.Contains(pattern, "*") {
-		// Simple wildcard matching
-		if strings.HasSuffix(pattern, "*") {
-			prefix := strings.TrimSuffix(pattern, "*")
-			return strings.HasPrefix(name, prefix)
-		}
-		if strings.HasPrefix(pattern, "*") {
-			suffix := strings.TrimPrefix(pattern, "*")
-			return strings.HasSuffix(name, suffix)
-		}
-	}
-	return name == pattern
+	stopping.Wait()
+	return errors.Join(errs...)
 }
