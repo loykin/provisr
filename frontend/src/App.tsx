@@ -122,7 +122,11 @@ function RoutedContent() {
   }
   if (user === null) {
     if (pathname !== '/login') return <Navigate to="/login" replace />
-    return <Outlet />
+    return (
+      <div className="h-screen">
+        <Outlet />
+      </div>
+    )
   }
   if (pathname === '/login' || pathname === '/') {
     return <Navigate to="/processes" replace />

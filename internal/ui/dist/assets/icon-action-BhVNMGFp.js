@@ -1,1 +1,0 @@
-import{a,n,or as i,r,t}from"./index-DKNrOxLm.js";var e=i();function o({label:i,onClick:o,disabled:s,children:c}){return e.jsxs(t,{children:[e.jsx(r,{render:e.jsx(a,{variant:`ghost`,size:`icon-sm`,"aria-label":i,disabled:s,onClick:o,children:c})}),e.jsx(n,{children:i})]})}export{o as t};

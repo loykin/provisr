@@ -146,6 +146,7 @@ export default function LoginPage() {
 
   return (
     <LoginBodyTemplate layout="centered" card="card" cardWidth="sm">
+      <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" className="mx-auto mb-4 h-10 w-10" />
       {needsSetup ? <SetupForm /> : <SignInForm />}
     </LoginBodyTemplate>
   )
