@@ -165,7 +165,7 @@ jobs:
         run: go test -p 1 -race -covermode=atomic -coverprofile=coverage.out $(go list ./... | grep -v '/examples')
 
       - name: Run tests (macOS)
-        if: runner.os == 'Darwin'
+        if: runner.os == 'macOS'
         env:
           CGO_ENABLED: 1
         run: go test -p 1 -race -covermode=atomic -v $(go list ./... | grep -v '/examples')
