@@ -12,11 +12,12 @@ import (
 // detached from the controlling terminal and survives parent exit cleanly.
 // Otherwise, we place it in a new process group for signal handling.
 func configureSysProcAttr(cmd *exec.Cmd, spec Spec) {
-	attrs := &syscall.SysProcAttr{}
-	if spec.Detached {
-		attrs.Setsid = true // start the process in a new session
-	} else {
-		attrs.Setpgid = true // create a new process group for group signaling
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
-	cmd.SysProcAttr = attrs
+	if spec.Detached {
+		cmd.SysProcAttr.Setsid = true // start the process in a new session
+	} else {
+		cmd.SysProcAttr.Setpgid = true // create a new process group for group signaling
+	}
 }

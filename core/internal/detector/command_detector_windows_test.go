@@ -2,28 +2,7 @@
 
 package detector
 
-import (
-	"strings"
-	"testing"
-)
-
-func TestBuildShellAwareCommand_Windows(t *testing.T) {
-	// empty -> cmd /c rem
-	c := buildShellAwareCommand("")
-	if c.Path == "" || !strings.Contains(c.String(), "cmd") {
-		t.Fatalf("expected cmd, got %q (%q)", c.Path, c.String())
-	}
-	// simple no metachar -> direct exec
-	c = buildShellAwareCommand("echo hello")
-	if len(c.Args) == 0 || c.Args[0] != "echo" {
-		t.Fatalf("expected direct exec echo, got %#v", c.Args)
-	}
-	// with shell meta -> cmd /c
-	c = buildShellAwareCommand("echo hi | findstr hi")
-	if len(c.Args) < 2 || c.Args[0] != "cmd" || c.Args[1] != "/c" {
-		t.Fatalf("expected cmd /c, got %#v", c.Args)
-	}
-}
+import "testing"
 
 func TestCommandDetectorAlive_Windows(t *testing.T) {
 	// A command that exits 0 -> Alive true

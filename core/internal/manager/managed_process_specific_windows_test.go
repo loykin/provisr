@@ -40,24 +40,10 @@ func TestDetectAliveFalsePositiveInManager_Windows(t *testing.T) {
 	// Wait longer for Windows process stabilization
 	time.Sleep(1 * time.Second)
 
-	// Check if process is running
+	// The command runs for about 15 seconds, so an early exit is a failure.
 	status := mp.Status()
 	if !status.Running {
-		// On Windows, if the process exits quickly, that's also a valid test case
-		// Test that we can detect the early exit properly
-		t.Logf("Process exited early (Windows-specific behavior): %+v", status)
-
-		// Verify the exit was detected properly
-		if status.ExitErr == nil {
-			t.Error("Expected exit error to be recorded")
-		}
-
-		if status.DetectedBy == "" {
-			t.Error("Expected DetectedBy to be populated")
-		}
-
-		t.Logf("✓ Early exit properly detected on Windows: %s", status.DetectedBy)
-		return // Early exit is acceptable on Windows
+		t.Fatalf("process exited early: %+v", status)
 	}
 
 	initialPID := status.PID
@@ -109,19 +95,10 @@ func TestManagedProcessNoAutoRestart_Windows(t *testing.T) {
 	// Wait longer for Windows process stabilization
 	time.Sleep(1 * time.Second)
 
-	// Get initial state
+	// The command runs for about 8 seconds, so an early exit is a failure.
 	status := mp.Status()
 	if !status.Running {
-		// If process exits quickly on Windows, verify it was handled correctly
-		t.Logf("Process completed quickly on Windows: %+v", status)
-
-		if status.ExitErr != nil && status.ExitErr.Error() == "exit status 1" {
-			t.Log("✓ Exit status properly recorded")
-		}
-
-		// For Windows, quick completion is acceptable
-		t.Log("✓ Windows process behavior verified")
-		return
+		t.Fatalf("process exited early: %+v", status)
 	}
 
 	initialPID := status.PID

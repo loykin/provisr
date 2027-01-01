@@ -2,11 +2,36 @@ package env
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 )
 
 type Var map[string]string
+
+// set assigns k. Where the OS ignores the case of names, it replaces a
+// variable spelled differently instead of adding a second one.
+func (m Var) set(k, v string) {
+	if existing, ok := m.find(k); ok {
+		delete(m, existing)
+	}
+	m[k] = v
+}
+
+// find returns the spelling under which k is stored.
+func (m Var) find(k string) (string, bool) {
+	if _, ok := m[k]; ok {
+		return k, true
+	}
+	if runtime.GOOS == "windows" {
+		for existing := range m {
+			if strings.EqualFold(existing, k) {
+				return existing, true
+			}
+		}
+	}
+	return "", false
+}
 
 // Env is an immutable environment descriptor with optional lazy base snapshot.
 // It is safe for concurrent use. Mutating operations return a new *Env.
@@ -74,7 +99,7 @@ func (e *Env) WithSet(k, v string) *Env {
 	if ng == nil {
 		ng = make(Var)
 	}
-	ng[k] = v
+	ng.set(k, v)
 	return &Env{base: b, globals: ng}
 }
 
@@ -82,8 +107,8 @@ func (e *Env) WithSet(k, v string) *Env {
 func (e *Env) WithUnset(k string) *Env {
 	b := e.ensureBase()
 	ng := copyMap(e.globals)
-	if ng != nil {
-		delete(ng, k)
+	if existing, ok := ng.find(k); ok {
+		delete(ng, existing)
 	}
 	return &Env{base: b, globals: ng}
 }
@@ -102,7 +127,7 @@ func (e *Env) Merge(perProc []string) []string {
 		if k == "" {
 			continue
 		}
-		m[k] = v
+		m.set(k, v)
 	}
 	// Apply per-process overrides
 	for _, kv := range perProc {
@@ -112,7 +137,7 @@ func (e *Env) Merge(perProc []string) []string {
 			if k == "" {
 				continue
 			}
-			m[k] = v
+			m.set(k, v)
 		}
 	}
 	// Expand ${VAR}
@@ -147,8 +172,8 @@ func expand(s string, m Var) string {
 			return out.String()
 		}
 		key := rest[:end]
-		if value, ok := m[key]; ok {
-			out.WriteString(value)
+		if name, ok := m.find(key); ok {
+			out.WriteString(m[name])
 		} else {
 			out.WriteString("${")
 			out.WriteString(key)

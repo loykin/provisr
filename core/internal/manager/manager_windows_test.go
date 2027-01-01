@@ -125,7 +125,10 @@ func TestStateBasedCommandValidation_Windows(t *testing.T) {
 	})
 
 	t.Run("StopWhileStopping_Windows", func(t *testing.T) {
-		// Start a process first
+		// mp is still running here, so this needs a process of its own.
+		spec := process.Spec{Name: "stop-test", Command: getTestCommand("stop-test", 10)}
+		mp := NewManagedProcess(spec, mockEnvMerger)
+		defer func() { _ = mp.Shutdown() }()
 		if err := mp.Start(spec); err != nil {
 			t.Fatalf("Failed to start process: %v", err)
 		}

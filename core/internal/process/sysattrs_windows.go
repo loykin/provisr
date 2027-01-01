@@ -18,11 +18,13 @@ const (
 // we additionally set DETACHED_PROCESS so the child does not inherit the
 // parent's console and is fully detached.
 func configureSysProcAttr(cmd *exec.Cmd, spec Spec) {
-	attrs := &syscall.SysProcAttr{}
+	// A shell command already carries its command line here.
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
 	flags := uint32(CREATE_NEW_PROCESS_GROUP)
 	if spec.Detached {
 		flags |= DETACHED_PROCESS
 	}
-	attrs.CreationFlags = flags
-	cmd.SysProcAttr = attrs
+	cmd.SysProcAttr.CreationFlags = flags
 }

@@ -1,11 +1,13 @@
 package process
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/loykin/provisr/core/internal/command"
 	"github.com/loykin/provisr/core/internal/detector"
 	"github.com/loykin/provisr/core/internal/logger"
 )
@@ -127,57 +129,11 @@ func (s *Spec) DeepCopy() *Spec {
 	return &copySpec
 }
 
-// BuildCommand constructs an *exec.Cmd for the given spec.
-// When Args is set, it is used directly without invoking a shell.
-// Otherwise Command (shell string) is parsed as before.
+// BuildCommand constructs an *exec.Cmd for the given spec. Args, when set, is
+// executed without a shell; otherwise Command is executed as a command line.
 func (s *Spec) BuildCommand() *exec.Cmd {
 	if len(s.Args) > 0 {
-		// #nosec G204
-		return exec.Command(s.Args[0], s.Args[1:]...)
+		return command.Args(context.Background(), s.Args)
 	}
-	cmdStr := strings.TrimSpace(s.Command)
-	if cmdStr == "" {
-		return getTrueCommand()
-	}
-	// If the command already explicitly uses a shell, honor it without adding another layer.
-	if _, afterC, ok := parseExplicitShell(cmdStr); ok {
-		// Use platform-specific shell command
-		return getShellCommand(afterC)
-	}
-	// Fallback: when metacharacters are present, use shell
-	if strings.ContainsAny(cmdStr, "|&;<>*?`$\"'(){}[]~") {
-		return getShellCommand(cmdStr)
-	}
-	parts := strings.Fields(cmdStr)
-	name := parts[0]
-	var args []string
-	if len(parts) > 1 {
-		args = parts[1:]
-	}
-	// ok: intentional execution, input is validated and safe
-	// #nosec G204
-	return exec.Command(name, args...)
-}
-
-// parseExplicitShell detects patterns like "sh -c <ARG>" or "/bin/sh -c <ARG>" at the
-// beginning of cmdStr. It returns (shellPath, afterCArg, true) when matched.
-// It preserves the substring after "-c " verbatim to avoid breaking quoting.
-func parseExplicitShell(cmdStr string) (string, string, bool) {
-	trim := strings.TrimLeft(cmdStr, " \t")
-	candidates := []string{"sh -c ", "/bin/sh -c ", "/usr/bin/sh -c "}
-	for _, p := range candidates {
-		if strings.HasPrefix(trim, p) {
-			after := trim[len(p):]
-			// If after is wrapped in single or double quotes, strip one pair so that
-			// we pass the actual script to the shell (the outer quotes would otherwise
-			// inhibit parsing/redirection inside the script).
-			if n := len(after); n >= 2 {
-				if (after[0] == '\'' && after[n-1] == '\'') || (after[0] == '"' && after[n-1] == '"') {
-					after = after[1 : n-1]
-				}
-			}
-			return strings.Fields(p)[0], after, true
-		}
-	}
-	return "", "", false
+	return command.Line(context.Background(), s.Command)
 }

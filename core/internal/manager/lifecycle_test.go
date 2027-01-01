@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +12,7 @@ import (
 
 func TestManagedProcess_ExecuteLifecycleHooks(t *testing.T) {
 	envMerger := func(spec process.Spec) []string {
-		return spec.Env
+		return append(os.Environ(), spec.Env...)
 	}
 
 	spec := process.Spec{
@@ -65,7 +67,7 @@ func TestManagedProcess_ExecuteLifecycleHooks(t *testing.T) {
 
 func TestManagedProcess_ExecuteHookFailureModes(t *testing.T) {
 	envMerger := func(spec process.Spec) []string {
-		return spec.Env
+		return append(os.Environ(), spec.Env...)
 	}
 
 	tests := []struct {
@@ -129,7 +131,7 @@ func TestManagedProcess_ExecuteHookFailureModes(t *testing.T) {
 
 func TestManagedProcess_ExecuteHookWithTimeout(t *testing.T) {
 	envMerger := func(spec process.Spec) []string {
-		return spec.Env
+		return append(os.Environ(), spec.Env...)
 	}
 
 	// Test hook that should timeout
@@ -167,7 +169,7 @@ func TestManagedProcess_ExecuteHookWithTimeout(t *testing.T) {
 
 func TestManagedProcess_ExecuteHookEnvironmentVariables(t *testing.T) {
 	envMerger := func(spec process.Spec) []string {
-		return append(spec.Env, "GLOBAL_VAR=global_value")
+		return append(append(os.Environ(), "GLOBAL_VAR=global_value"), spec.Env...)
 	}
 
 	// Create a hook that prints environment variables
@@ -179,9 +181,10 @@ func TestManagedProcess_ExecuteHookEnvironmentVariables(t *testing.T) {
 			PreStart: []process.Hook{
 				{
 					Name:    "env-test",
-					Command: "env | grep -E '(PROVISR_|PROCESS_|HOOK_)'",
+					Command: `env | grep PROVISR_HOOK_NAME=env-test && env | grep PROCESS_VAR= && env | grep HOOK_VAR=`,
 					Env:     []string{"HOOK_VAR=hook_value"},
 				},
+				{Name: "global-env", Command: "env | grep GLOBAL_VAR="},
 			},
 		},
 	}
@@ -199,11 +202,11 @@ func TestManagedProcess_ExecuteHookEnvironmentVariables(t *testing.T) {
 
 func TestManagedProcess_HookIntegrationWithStartStop(t *testing.T) {
 	envMerger := func(spec process.Spec) []string {
-		return spec.Env
+		return append(os.Environ(), spec.Env...)
 	}
 
 	// Create a spec with hooks that create/remove a test file
-	testFile := "/tmp/provisr_hook_test"
+	testFile := filepath.ToSlash(filepath.Join(t.TempDir(), "provisr_hook_test"))
 
 	spec := process.Spec{
 		Name:    "hook-integration-test",
@@ -263,7 +266,7 @@ func TestManagedProcess_HookIntegrationWithStartStop(t *testing.T) {
 
 func TestManagedProcess_HookFailureInPreStart(t *testing.T) {
 	envMerger := func(spec process.Spec) []string {
-		return spec.Env
+		return append(os.Environ(), spec.Env...)
 	}
 
 	spec := process.Spec{
@@ -303,7 +306,7 @@ func TestManagedProcess_HookFailureInPreStart(t *testing.T) {
 
 func TestManagedProcess_AsyncHookExecution(t *testing.T) {
 	envMerger := func(spec process.Spec) []string {
-		return spec.Env
+		return append(os.Environ(), spec.Env...)
 	}
 
 	spec := process.Spec{

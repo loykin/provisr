@@ -545,6 +545,15 @@ Provisr supports Kubernetes-style lifecycle hooks that allow you to run commands
 - **blocking**: Wait for hook to complete before continuing (default)
 - **async**: Start hook and continue immediately (useful for notifications)
 
+### Shell and Environment
+
+Hook commands always run through the shell of the operating system: `/bin/sh` on
+Unix and `cmd` on Windows. To use another shell on Windows, name it and use
+double quotes, for example `sh -c "echo ready && ./notify.sh"`.
+
+A hook receives the full environment of its process, including global variables,
+overridden by its own `env`.
+
 ### Process Lifecycle Hooks
 
 ```toml

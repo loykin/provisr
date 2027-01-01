@@ -64,8 +64,8 @@ jobs:
           echo "Running fuzz on ./core/internal/process (FuzzSpecValidation)"
           go test ./core/internal/process -run=^$ -fuzz=FuzzSpecValidation -fuzztime=3m
 
-          echo "Running fuzz on ./core/internal/process (FuzzParseExplicitShell)"
-          go test ./core/internal/process -run=^$ -fuzz=FuzzParseExplicitShell -fuzztime=2m
+          echo "Running fuzz on ./core/internal/command (FuzzParseExplicitShell)"
+          go test ./core/internal/command -run=^$ -fuzz=FuzzParseExplicitShell -fuzztime=2m
 
           # core/internal/manager fuzz functions
           # 프로세스 실행 타이밍 때문에 coverage가 매번 달라서, 기본 최소화(입력당 60초)를

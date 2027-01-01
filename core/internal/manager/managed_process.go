@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"os/exec"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/loykin/provisr/core/history"
+	cmdline "github.com/loykin/provisr/core/internal/command"
 	"github.com/loykin/provisr/core/internal/process"
 	"github.com/loykin/provisr/core/observability"
 )
@@ -657,7 +657,7 @@ func (up *ManagedProcess) executeHook(spec process.Spec, hook process.Hook, phas
 	}
 
 	// Build command
-	cmd := exec.CommandContext(ctx, "sh", "-c", hook.Command)
+	cmd := cmdline.Script(ctx, hook.Command)
 
 	// Set working directory
 	if hook.WorkDir != "" {
@@ -666,17 +666,16 @@ func (up *ManagedProcess) executeHook(spec process.Spec, hook process.Hook, phas
 		cmd.Dir = spec.WorkDir
 	}
 
-	// Set environment - merge process env with hook env
-	env := append([]string(nil), spec.Env...)
-	env = append(env, hook.Env...)
-
-	// Add hook-specific environment variables
-	env = append(env,
-		fmt.Sprintf("PROVISR_PROCESS_NAME=%s", spec.Name),
-		fmt.Sprintf("PROVISR_HOOK_NAME=%s", hook.Name),
-		fmt.Sprintf("PROVISR_HOOK_PHASE=%s", phase.String()),
+	// The hook sees the environment of its process, overridden by its own.
+	hookSpec := spec
+	hookSpec.Env = append([]string(nil), spec.Env...)
+	hookSpec.Env = append(hookSpec.Env, hook.Env...)
+	hookSpec.Env = append(hookSpec.Env,
+		"PROVISR_PROCESS_NAME="+spec.Name,
+		"PROVISR_HOOK_NAME="+hook.Name,
+		"PROVISR_HOOK_PHASE="+phase.String(),
 	)
-	cmd.Env = env
+	cmd.Env = up.envMerger(hookSpec)
 
 	start := time.Now()
 

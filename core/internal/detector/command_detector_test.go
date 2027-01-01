@@ -15,26 +15,6 @@ func requireUnix(t *testing.T) {
 	}
 }
 
-func TestBuildShellAwareCommand(t *testing.T) {
-	// Cross-platform test - just ensure it returns a valid command
-	c := buildShellAwareCommand("")
-	if c == nil || c.Path == "" {
-		t.Fatalf("expected valid command for empty string, got %v", c)
-	}
-
-	// simple no metachar -> direct exec
-	c = buildShellAwareCommand("echo hello")
-	if len(c.Args) == 0 || c.Args[0] != "echo" {
-		t.Fatalf("expected direct exec echo, got %#v", c.Args)
-	}
-
-	// with shell meta -> should use shell
-	c = buildShellAwareCommand("echo hi | grep hi")
-	if len(c.Args) < 2 {
-		t.Fatalf("expected shell command with args, got %#v", c.Args)
-	}
-}
-
 func TestCommandDetectorDescribe(t *testing.T) {
 	// Cross-platform test for Describe method
 	d := CommandDetector{Command: "echo test"}
