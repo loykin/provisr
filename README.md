@@ -358,12 +358,26 @@ If a process ends on its own, its remaining children get five seconds.
 When `provisr serve` is terminated, even while it is still starting up, it stops
 every process except detached ones. Async hooks get three seconds to finish. If
 its port is taken, it starts no process at all.
+
+The port is open from the beginning, but requests are answered only once all
+processes were started. Allow for `start_duration` and `pre_start` hooks in the
+timeout of a health check.
 Those, and processes left behind by a crash of provisr, are found again through
 their PID file at the next start. The exit code of such a process is unknown,
 and on Windows its children are not stopped with it.
 
 A child that moves to another process group or session (Unix), or that breaks
 away from its job object (Windows), is out of reach of provisr.
+
+A process that ended and waits to be started again has the state `restarting`.
+Stopping it cancels the restart.
+
+### History Delivery
+
+History stores never delay a process. Each store has a queue of 1024 events of
+its own. Events are lost, with a warning in the log, when a store falls further
+behind than that, when it does not take an event within 10 seconds, or when it
+has not caught up 5 seconds after `provisr serve` stopped its processes.
 
 ### Multiple Instances
 
@@ -401,7 +415,9 @@ active_deadline_seconds = 7200            # 2 hour timeout
 ```
 
 A cronjob runs on its schedule or when triggered, never just because the daemon
-starts. It is not a process, so `depends_on` and groups cannot refer to it.
+starts. It is not a process, so `depends_on` and groups cannot refer to it. The
+API does not accept a process and a cronjob with the same name, as both are
+stored under their name in the programs directory.
 
 Groups reference process names:
 

@@ -12,6 +12,6 @@ type Status struct {
 	ExitErr     error     `json:"exit_error,omitempty"`
 	DetectedBy  string    `json:"detected_by"`
 	Restarts    uint32    `json:"restarts"`
-	State       string    `json:"state"`       // State machine state: stopped, starting, running, stopping
+	State       string    `json:"state"`       // stopped, starting, running, stopping, or restarting: ended, and waiting to be started again
 	Provisioned bool      `json:"provisioned"` // declared in the main config file's [[processes]] array; see Spec.InlineConfig
 }

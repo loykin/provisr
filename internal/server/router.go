@@ -103,6 +103,12 @@ func NewAPIEndpoints(mgr *core.Manager, basePath string) *APIEndpoints {
 // AuthService is configured so process routes behave exactly as before.
 func noopMiddleware(c *gin.Context) { c.Next() }
 
+// noDeadline is for requests that wait for a process. How long its hooks and its
+// start take is up to the user; the server's write timeout would cut the answer.
+func noDeadline(c *gin.Context) {
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Time{}) // not every server supports it
+}
+
 // Handler returns an http.Handler powered by gin that can be mounted in any server/mux.
 func (r *Router) Handler() http.Handler {
 	g := gin.New()
@@ -121,16 +127,16 @@ func (r *Router) Handler() http.Handler {
 		settingsReadPerm = mw.GinRequirePermission("settings", "read")
 	}
 
-	group.POST("/register", authGin, writePerm, r.handleRegister)
-	group.POST("/update", authGin, writePerm, r.handleUpdate)
-	group.POST("/start", authGin, writePerm, r.handleStart)
-	group.POST("/stop", authGin, writePerm, r.handleStop)
-	group.POST("/unregister", authGin, writePerm, r.handleUnregister)
+	group.POST("/register", authGin, writePerm, noDeadline, r.handleRegister)
+	group.POST("/update", authGin, writePerm, noDeadline, r.handleUpdate)
+	group.POST("/start", authGin, writePerm, noDeadline, r.handleStart)
+	group.POST("/stop", authGin, writePerm, noDeadline, r.handleStop)
+	group.POST("/unregister", authGin, writePerm, noDeadline, r.handleUnregister)
 	group.GET("/status", authGin, readPerm, r.handleStatus)
 	group.GET("/groups", authGin, readPerm, r.handleGroups)
 	group.GET("/group/status", authGin, readPerm, r.handleGroupStatus)
-	group.POST("/group/start", authGin, writePerm, r.handleGroupStart)
-	group.POST("/group/stop", authGin, writePerm, r.handleGroupStop)
+	group.POST("/group/start", authGin, writePerm, noDeadline, r.handleGroupStart)
+	group.POST("/group/stop", authGin, writePerm, noDeadline, r.handleGroupStop)
 	group.GET("/debug/processes", authGin, readPerm, r.handleDebugProcesses)
 	group.GET("/metrics", authGin, readPerm, r.handleProcessMetrics)
 	group.GET("/metrics/history", authGin, readPerm, r.handleProcessMetricsHistory)
@@ -158,8 +164,8 @@ func (r *Router) Handler() http.Handler {
 		group.GET("/jobs", authGin, jobReadPerm, r.handleListJobs)
 		group.POST("/jobs", authGin, jobWritePerm, r.handleCreateJob)
 		group.GET("/jobs/:name", authGin, jobReadPerm, r.handleGetJob)
-		group.POST("/jobs/:name", authGin, jobWritePerm, r.handleUpdateJob)
-		group.DELETE("/jobs/:name", authGin, jobWritePerm, r.handleDeleteJob)
+		group.POST("/jobs/:name", authGin, jobWritePerm, noDeadline, r.handleUpdateJob)
+		group.DELETE("/jobs/:name", authGin, jobWritePerm, noDeadline, r.handleDeleteJob)
 	}
 
 	// Add cronjob endpoints if a scheduler is available.
@@ -167,8 +173,8 @@ func (r *Router) Handler() http.Handler {
 		group.GET("/cronjobs", authGin, jobReadPerm, r.handleListCronJobs)
 		group.POST("/cronjobs", authGin, jobWritePerm, r.handleCreateCronJob)
 		group.GET("/cronjobs/:name", authGin, jobReadPerm, r.handleGetCronJob)
-		group.POST("/cronjobs/:name", authGin, jobWritePerm, r.handleUpdateCronJob)
-		group.DELETE("/cronjobs/:name", authGin, jobWritePerm, r.handleDeleteCronJob)
+		group.POST("/cronjobs/:name", authGin, jobWritePerm, noDeadline, r.handleUpdateCronJob)
+		group.DELETE("/cronjobs/:name", authGin, jobWritePerm, noDeadline, r.handleDeleteCronJob)
 		group.GET("/cronjobs/:name/history", authGin, jobReadPerm, r.handleCronJobHistory)
 		group.POST("/cronjobs/:name/suspend", authGin, jobWritePerm, r.handleSuspendCronJob)
 		group.POST("/cronjobs/:name/resume", authGin, jobWritePerm, r.handleResumeCronJob)
@@ -457,21 +463,27 @@ func (r *Router) handleGroups(c *gin.Context) {
 			members = append(members, apiwire.GroupMember{Name: member.Name, Instances: instances})
 			total += instances
 		}
-		running := 0
+		running, stopped, found := 0, 0, 0
 		if statuses, err := r.mgr.InstanceGroupStatus(group.Name); err == nil {
 			for _, instances := range statuses {
 				for _, status := range instances {
 					if status.Running {
 						running++
 					}
+					if status.State == "stopped" {
+						stopped++
+					}
+					found++
 				}
 			}
 		}
-		state := "stopped"
-		if total > 0 && running == total {
+		// In between there is something to start as well as to stop, such as a
+		// process that waits for its restart.
+		state := "degraded"
+		if stopped == found {
+			state = "stopped"
+		} else if running == total {
 			state = "running"
-		} else if running > 0 {
-			state = "degraded"
 		}
 		response = append(response, apiwire.GroupInfo{
 			Name: group.Name, Members: members, State: state, Running: running, Total: total,
@@ -636,6 +648,50 @@ func (r *Router) existingProgramFilePath(name string) (string, bool) {
 	return "", false
 }
 
+// kinds of program files
+const (
+	kindProcess = "process"
+	kindCronJob = "cronjob"
+)
+
+// errNameTaken is returned for a name that the other kind of entry uses. Both
+// are stored under their name in the same directory.
+type errNameTaken struct{ kind, name string }
+
+func (e errNameTaken) Error() string {
+	return fmt.Sprintf("the name %q is already used by a %s", e.name, e.kind)
+}
+
+// checkProgramFile fails if the program file for name, if there is one, does not
+// belong to an entry of this kind.
+func (r *Router) checkProgramFile(name, kind string) error {
+	path, ok := r.existingProgramFilePath(name)
+	if !ok {
+		return nil
+	}
+	cron, err := config.IsCronJobFile(path)
+	if err != nil {
+		return err
+	}
+	owner := kindProcess
+	if cron {
+		owner = kindCronJob
+	}
+	if owner != kind {
+		return errNameTaken{owner, name}
+	}
+	return nil
+}
+
+// writePersistError answers that a program file could not be written.
+func writePersistError(c *gin.Context, err error) {
+	code := http.StatusInternalServerError
+	if errors.As(err, new(errNameTaken)) {
+		code = http.StatusConflict
+	}
+	writeJSON(c, code, errorResp{Error: err.Error()})
+}
+
 // isInlineConfiguredProcess reports whether name was declared directly in
 // the main config file's `[[processes]]` array, matching the rule the CLI's
 // local `provisr unregister` already enforces (see
@@ -682,6 +738,9 @@ func (r *Router) writeProgramFile(name, kind string, spec any) error {
 	if err := os.MkdirAll(r.programsDir, 0o755); err != nil {
 		return fmt.Errorf("failed to create programs directory: %w", err)
 	}
+	if err := r.checkProgramFile(name, kind); err != nil {
+		return err
+	}
 	doc := map[string]any{"type": kind, "spec": spec}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
@@ -703,12 +762,12 @@ func (r *Router) writeProgramFile(name, kind string, spec any) error {
 
 // persistProgramFile writes a process spec as a program file. See writeProgramFile.
 func (r *Router) persistProgramFile(spec core.Spec) error {
-	return r.writeProgramFile(spec.Name, "process", spec)
+	return r.writeProgramFile(spec.Name, kindProcess, spec)
 }
 
 // persistCronJobFile writes a cronjob spec as a program file. See writeProgramFile.
 func (r *Router) persistCronJobFile(spec core.CronJob) error {
-	return r.writeProgramFile(spec.Name, "cronjob", spec)
+	return r.writeProgramFile(spec.Name, kindCronJob, spec)
 }
 
 type programFileBackup struct {
@@ -737,7 +796,7 @@ func (r *Router) restoreProgramFile(name string, backup programFileBackup) error
 		return nil
 	}
 	if !backup.exists {
-		return r.removeProgramFile(name)
+		return r.deleteProgramFile(name)
 	}
 	// Clear out any other program file for name first (e.g. a .json written
 	// by a failed update whose original was .toml) so restoring doesn't
@@ -756,6 +815,12 @@ func (r *Router) handleRegister(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if r.cronScheduler != nil {
+		if _, exists := r.cronScheduler.Get(spec.Name); exists {
+			writePersistError(c, errNameTaken{kindCronJob, spec.Name})
+			return
+		}
+	}
 	backup, err := r.backupProgramFile(spec.Name)
 	if err != nil {
 		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
@@ -764,7 +829,7 @@ func (r *Router) handleRegister(c *gin.Context) {
 	// Persist before registering: a filesystem error here should not leave a
 	// process running that a restart would then fail to recreate silently.
 	if err := r.persistProgramFile(spec); err != nil {
-		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
+		writePersistError(c, err)
 		return
 	}
 	if err := r.mgr.RegisterN(spec); err != nil {
@@ -811,7 +876,7 @@ func (r *Router) handleUpdate(c *gin.Context) {
 		return
 	}
 	if err := r.persistProgramFile(spec); err != nil {
-		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
+		writePersistError(c, err)
 		return
 	}
 	if _, err := r.mgr.UpdateInstances(currentName, spec, wait); err != nil {
@@ -823,7 +888,7 @@ func (r *Router) handleUpdate(c *gin.Context) {
 		return
 	}
 	if currentName != base {
-		_ = r.removeProgramFile(currentName)
+		_ = r.removeProgramFile(currentName, kindProcess)
 	}
 	writeJSON(c, http.StatusOK, okResp{OK: true})
 }
@@ -1235,6 +1300,10 @@ func (r *Router) handleCreateCronJob(c *gin.Context) {
 		writeJSON(c, http.StatusBadRequest, errorResp{Error: fmt.Sprintf("cronjob %q is already registered", spec.Name)})
 		return
 	}
+	if _, err := r.mgr.GetSpec(spec.Name); err == nil {
+		writePersistError(c, errNameTaken{kindProcess, spec.Name})
+		return
+	}
 	if err := spec.Validate(); err != nil {
 		writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
 		return
@@ -1246,7 +1315,7 @@ func (r *Router) handleCreateCronJob(c *gin.Context) {
 	}
 	// Persist before scheduling, same rationale as handleRegister.
 	if err := r.persistCronJobFile(spec); err != nil {
-		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
+		writePersistError(c, err)
 		return
 	}
 	if err := r.cronScheduler.Add(spec); err != nil {
@@ -1273,12 +1342,16 @@ func (r *Router) handleUpdateCronJob(c *gin.Context) {
 		return
 	}
 	spec.Name = name
+	if err := r.checkProgramFile(name, kindCronJob); err != nil {
+		writePersistError(c, err)
+		return
+	}
 	if err := r.cronScheduler.Update(name, spec); err != nil {
 		writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
 		return
 	}
 	if err := r.persistCronJobFile(spec); err != nil {
-		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
+		writePersistError(c, err)
 		return
 	}
 	writeJSON(c, http.StatusOK, okResp{OK: true})
@@ -1295,7 +1368,7 @@ func (r *Router) handleDeleteCronJob(c *gin.Context) {
 		writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
 		return
 	}
-	_ = r.removeProgramFile(name)
+	_ = r.removeProgramFile(name, kindCronJob)
 	writeJSON(c, http.StatusOK, okResp{OK: true})
 }
 
@@ -1406,7 +1479,7 @@ func (r *Router) handleUnregister(c *gin.Context) {
 			writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
 			return
 		}
-		if err = r.removeProgramFile(persistedName); err != nil {
+		if err = r.removeProgramFile(persistedName, kindProcess); err != nil {
 			writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
 			return
 		}
@@ -1434,9 +1507,18 @@ func (r *Router) handleUnregister(c *gin.Context) {
 	writeJSON(c, http.StatusOK, okResp{OK: true})
 }
 
-// removeProgramFile deletes the program file for name, if any. A no-op if no
-// programs directory is configured or no such file exists.
-func (r *Router) removeProgramFile(name string) error {
+// removeProgramFile deletes the program file of an entry, if it has one. A file
+// that belongs to an entry of the other kind is left alone.
+func (r *Router) removeProgramFile(name, kind string) error {
+	if err := r.checkProgramFile(name, kind); errors.As(err, new(errNameTaken)) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return r.deleteProgramFile(name)
+}
+
+func (r *Router) deleteProgramFile(name string) error {
 	path, ok := r.existingProgramFilePath(name)
 	if !ok {
 		return nil

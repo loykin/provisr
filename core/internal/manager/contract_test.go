@@ -38,8 +38,8 @@ func waitingToRestart(t *testing.T) (*Manager, testproc.Program) {
 	mustRegister(t, m, spec)
 	// The first restart ignores the interval; the one after it does not.
 	p.WaitMarks(t, 2)
-	if !waitUntilManagerState(t, m, spec.Name, "stopped", 5*time.Second) {
-		t.Fatal("crashing process never reached stopped")
+	if !waitUntilManagerState(t, m, spec.Name, "restarting", 5*time.Second) {
+		t.Fatal("crashing process never reached restarting")
 	}
 	return m, p
 }
@@ -49,6 +49,9 @@ func TestContract_StopWhileWaitingToRestart(t *testing.T) {
 	m, p := waitingToRestart(t)
 	if err := m.Stop("crash", time.Second); err != nil {
 		t.Fatalf("Stop: %v", err)
+	}
+	if st, _ := m.Status("crash"); st.State != "stopped" {
+		t.Errorf("state = %q after Stop", st.State)
 	}
 	starts := p.Marks()
 	time.Sleep(4 * time.Second)

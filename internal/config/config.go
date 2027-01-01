@@ -251,6 +251,12 @@ func readEntry(pc ProcessConfig, source, baseDir string) (*core.Spec, *core.Cron
 }
 
 func LoadConfig(configPath string) (*LoadedConfig, error) {
+	// Every relative path in the file is relative to the file, so make that one
+	// absolute first.
+	configPath, err := filepath.Abs(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("find config: %w", err)
+	}
 	var raw Config
 
 	if err := parseConfigFile(configPath, &raw); err != nil {
@@ -447,15 +453,9 @@ func loadProgramEntries(programsDir string) ([]core.Spec, []core.CronJob, error)
 			continue // unsupported file
 		}
 
-		v := viper.New()
-		v.SetConfigFile(full)
-		if err := v.ReadInConfig(); err != nil {
-			return nil, nil, fmt.Errorf("read %s: %w", full, err)
-		}
-
-		var pc ProcessConfig
-		if err := v.UnmarshalExact(&pc); err != nil {
-			return nil, nil, fmt.Errorf("unmarshal %s: %w", full, err)
+		pc, err := readProgramFile(full)
+		if err != nil {
+			return nil, nil, err
 		}
 
 		spec, job, err := readEntry(pc, full, filepath.Dir(full))
@@ -469,6 +469,31 @@ func loadProgramEntries(programsDir string) ([]core.Spec, []core.CronJob, error)
 		}
 	}
 	return specs, jobs, nil
+}
+
+func readProgramFile(path string) (ProcessConfig, error) {
+	var pc ProcessConfig
+	v := viper.New()
+	v.SetConfigFile(path)
+	if err := v.ReadInConfig(); err != nil {
+		return pc, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := v.UnmarshalExact(&pc); err != nil {
+		return pc, fmt.Errorf("unmarshal %s: %w", path, err)
+	}
+	return pc, nil
+}
+
+// IsCronJobFile reports whether the program file at path defines a cronjob
+// rather than a process.
+func IsCronJobFile(path string) (bool, error) {
+	pc, err := readProgramFile(path)
+	return isCronJob(pc), err
+}
+
+func isCronJob(pc ProcessConfig) bool {
+	typ := strings.ToLower(strings.TrimSpace(pc.Type))
+	return typ == "cron" || typ == "cronjob"
 }
 
 func resolveSpecPaths(spec *core.Spec, baseDir string) {

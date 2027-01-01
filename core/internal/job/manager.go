@@ -83,8 +83,9 @@ func (m *Manager) replace(old *Job, spec Spec) (*Job, error) {
 	return j, nil
 }
 
-// forget removes j, unless its name belongs to another job by now.
-func (m *Manager) forget(name string, j *Job) {
+// forget removes j, unless its name belongs to another job by now. It returns
+// whether j was removed.
+func (m *Manager) forget(name string, j *Job) bool {
 	m.mu.Lock()
 	found := m.jobs[name] == j
 	if found {
@@ -95,6 +96,7 @@ func (m *Manager) forget(name string, j *Job) {
 		m.Observe(observability.Event{Kind: observability.JobDeleted, Name: name})
 		slog.Info("Job deleted", "name", name)
 	}
+	return found
 }
 
 // GetJob retrieves a job by name
@@ -146,15 +148,22 @@ func (m *Manager) UpdateJob(name string, spec Spec) error {
 	return err
 }
 
-// DeleteJob stops a job and removes it. An error means that one of its processes
-// did not end; it can still be found among the processes.
+// DeleteJob stops a job and removes it, also if it is updated at the same time.
+// An error means that one of its processes did not end; it can still be found
+// among the processes.
 func (m *Manager) DeleteJob(name string) error {
 	j, exists := m.GetJob(name)
 	if !exists {
 		return fmt.Errorf("job %q not found", name)
 	}
 	err := j.Stop()
-	m.forget(name, j)
+	for !m.forget(name, j) {
+		// An update put a new version in its place while j was stopping.
+		if j, exists = m.GetJob(name); !exists {
+			break
+		}
+		err = j.Stop()
+	}
 	if err != nil {
 		return fmt.Errorf("job %q was deleted: %w", name, err)
 	}

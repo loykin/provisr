@@ -241,6 +241,8 @@ func (s *Supervisor) Status() process.Status {
 		status.State = "stopping"
 	case s.alive():
 		status.State = "running"
+	case s.want && s.spec.AutoRestart:
+		status.State = "restarting"
 	default:
 		status.State = "stopped"
 	}
