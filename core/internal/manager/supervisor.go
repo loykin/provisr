@@ -159,13 +159,13 @@ func (s *Supervisor) Recover(spec process.Spec) (running bool, err error) {
 			reply <- nil
 			return
 		}
-		i, saved, err := findRunning(spec)
+		i, spec, err := findRunning(spec)
 		if err != nil {
 			reply <- err
 			return
 		}
 		s.update(func() {
-			s.spec, s.want = saved, i != nil
+			s.spec, s.want = spec, i != nil
 			if i != nil {
 				s.current = i
 			}
@@ -177,6 +177,13 @@ func (s *Supervisor) Recover(spec process.Spec) (running bool, err error) {
 		reply <- nil
 	})
 	return running, err
+}
+
+// wanted reports whether the user wants the process to run.
+func (s *Supervisor) wanted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.want
 }
 
 // GetSpec returns a copy of the current spec.

@@ -1,11 +1,12 @@
 package manager
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,20 +21,14 @@ import (
 // shutdownWait is how long processes may clean up when nobody says otherwise.
 const shutdownWait = 3 * time.Second
 
-// Manager provides a cleaner interface with reduced complexity
-// and clearer locking patterns compared to the old Manager-Handler-Supervisor trinity.
-//
-// Lock Hierarchy:
-// 1. mu (manager-level lock) - protects processes map and shared resources
-// 2. Individual Supervisor locks - managed internally
-//
-// This design eliminates the complex three-layer architecture and provides
-// better debuggability and performance.
+// Manager is the public face of process control. It picks the processes a call is
+// about from the registry and passes the call on to their supervisors.
 type Manager struct {
+	registry *registry
+
 	// Manager-level state (protected by mu)
 	mu        sync.RWMutex
-	processes map[string]*Supervisor
-	groups    map[string]InstanceGroup
+	groups map[string]InstanceGroup
 
 	// Shared resources
 	envManager       *env.Env
@@ -47,14 +42,15 @@ type Manager struct {
 // NewManager creates a new manager
 func NewManager() *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{
-		processes:     make(map[string]*Supervisor),
+	m := &Manager{
 		groups:        make(map[string]InstanceGroup),
 		envManager:    env.New(),
 		metricsCtx:    ctx,
 		metricsCancel: cancel,
 		emitter:       observability.NewEmitter(),
 	}
+	m.registry = newRegistry(m.newSupervisor)
+	return m
 }
 
 func (m *Manager) SetObservers(observers ...observability.Observer) {
@@ -67,6 +63,8 @@ func (m *Manager) Observe(event observability.Event) { m.emitter.Emit(event) }
 
 // SetGlobalEnv configures global environment variables
 func (m *Manager) SetGlobalEnv(kvs []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	newEnv := m.envManager
 	for _, kv := range kvs {
 		if idx := strings.IndexByte(kv, '='); idx >= 0 {
@@ -76,9 +74,7 @@ func (m *Manager) SetGlobalEnv(kvs []string) {
 		}
 	}
 
-	m.mu.Lock()
 	m.envManager = newEnv
-	m.mu.Unlock()
 }
 
 // SetStore removed: persistence via store is no longer supported.
@@ -104,557 +100,350 @@ func (m *Manager) SetProcessMetricsCollector(collector stats.Collector) error {
 
 // getProcessPIDs returns a map of process names to PIDs for metrics collection
 func (m *Manager) getProcessPIDs() map[string]int32 {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
 	result := make(map[string]int32)
-	for name, mp := range m.processes {
-		status := mp.Status()
+	for _, p := range m.registry.find("") {
+		status := p.Status()
 		if status.Running && status.PID > 0 {
 			// Ensure PID fits in int32 range before conversion
 			if status.PID <= 2147483647 {
-				result[name] = int32(status.PID)
+				result[p.name] = int32(status.PID)
 			}
 		}
 	}
 	return result
 }
 
-// Register registers and starts a new process
+// Register registers and starts a process, or all of its instances. If the name
+// is already registered, those that do not run are started with this spec. A
+// process that could not be started stays registered.
 func (m *Manager) Register(spec process.Spec) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
-	m.ensureProcess(spec.Name)
-	return m.startWithDependencies(spec.Name, spec, nil, make(map[string]bool), nil)
+	s, members, err := m.registry.addOrFind(spec)
+	if err != nil {
+		return err
+	}
+	if want := max(spec.Instances, 1); len(members) != want {
+		return fmt.Errorf("process %q is already registered with %d instances, not %d", s.base, len(members), want)
+	}
+	if !slices.ContainsFunc(members, func(p *member) bool { return p.Status().State != "running" }) {
+		return nil
+	}
+	return m.startAll(m.registry.assign(s, spec))
 }
 
-// RegisterN registers and starts N instances of a process
+// RegisterN registers and starts all instances of a process that is not
+// registered yet. If one of them does not start, none stays.
 func (m *Manager) RegisterN(spec process.Spec) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
-	instances := spec.Instances
-	if instances < 1 {
-		instances = 1
+	_, added, err := m.registry.add(spec)
+	if err != nil {
+		return err
 	}
-
-	specs := make([]process.Spec, 0, instances)
-	for i := 1; i <= instances; i++ {
-		instanceSpec := spec
-		instanceSpec.Instances = instances
-		if instances > 1 {
-			instanceSpec.Name = fmt.Sprintf("%s-%d", spec.Name, i)
-		}
-		specs = append(specs, instanceSpec)
-	}
-
-	// Reserve the complete name set under one lock. This prevents concurrent
-	// registrations from partially taking ownership of the same process set.
-	m.mu.Lock()
-	for _, instanceSpec := range specs {
-		if _, exists := m.processes[instanceSpec.Name]; exists {
-			m.mu.Unlock()
-			return fmt.Errorf("process %q is already registered", instanceSpec.Name)
-		}
-	}
-	created := make([]*Supervisor, 0, len(specs))
-	for _, instanceSpec := range specs {
-		up := NewSupervisor(instanceSpec, m.mergeEnv, m.emitter)
-		if len(m.histSinks) > 0 {
-			up.SetHistory(m.histSinks...)
-		}
-		m.processes[instanceSpec.Name] = up
-		created = append(created, up)
-	}
-	m.mu.Unlock()
-
-	for i := range created {
-		if err := m.startWithDependencies(specs[i].Name, specs[i], nil, make(map[string]bool), nil); err != nil {
-			m.mu.Lock()
-			for j, createdProcess := range created {
-				if m.processes[specs[j].Name] == createdProcess {
-					delete(m.processes, specs[j].Name)
-				}
-			}
-			m.mu.Unlock()
-			for _, createdProcess := range created {
-				_ = createdProcess.Remove(shutdownWait)
-			}
-			return err
-		}
+	if err := m.startAll(added); err != nil {
+		return errors.Join(err, m.remove(added, shutdownWait))
 	}
 	return nil
 }
 
 // Start starts an already registered process without creating a new one
 func (m *Manager) Start(name string) error {
-	spec, err := m.GetSpec(name)
+	p, err := m.registry.process(name)
 	if err != nil {
 		return err
 	}
-	return m.startWithDependencies(name, spec, nil, make(map[string]bool), nil)
+	return m.start(p, nil, nil)
 }
 
-// dependencyNames resolves either an exact registered process name or a base
-// name such as "worker" to its numbered instances ("worker-1", "worker-2").
-func (m *Manager) dependencyNames(dependency string) []string {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	if _, exists := m.processes[dependency]; exists {
-		return []string{dependency}
-	}
-
-	names := make([]string, 0)
-	for name := range m.processes {
-		if strings.HasPrefix(name, dependency+"-") {
-			suffix := strings.TrimPrefix(name, dependency+"-")
-			if _, err := strconv.Atoi(suffix); err == nil {
-				names = append(names, name)
-			}
+// startAll starts members in order, up to the first that fails.
+func (m *Manager) startAll(members []*member) error {
+	for _, p := range members {
+		if err := m.start(p, nil, nil); err != nil {
+			return err
 		}
-	}
-	sort.Strings(names)
-	return names
-}
-
-func (m *Manager) startWithDependencies(name string, spec process.Spec, knownSpecs map[string]process.Spec, visiting map[string]bool, path []string) error {
-	if visiting[name] {
-		cycle := append(append([]string(nil), path...), name)
-		return fmt.Errorf("process dependency cycle: %s", strings.Join(cycle, " -> "))
-	}
-
-	m.mu.RLock()
-	up := m.processes[name]
-	m.mu.RUnlock()
-
-	if up == nil {
-		return fmt.Errorf("process %q is not registered", name)
-	}
-
-	visiting[name] = true
-	path = append(path, name)
-	defer delete(visiting, name)
-
-	for _, dependency := range spec.DependsOn {
-		dependencyNames := m.dependencyNames(dependency)
-		if len(dependencyNames) == 0 {
-			return fmt.Errorf("process %q: dependency %q is not registered", name, dependency)
-		}
-		for _, dependencyName := range dependencyNames {
-			dependencySpec, exists := knownSpecs[dependencyName]
-			if !exists {
-				var err error
-				dependencySpec, err = m.GetSpec(dependencyName)
-				if err != nil {
-					return fmt.Errorf("process %q: dependency %q: %w", name, dependencyName, err)
-				}
-			}
-			if err := m.startWithDependencies(dependencyName, dependencySpec, knownSpecs, visiting, path); err != nil {
-				return fmt.Errorf("process %q: dependency %q failed: %w", name, dependencyName, err)
-			}
-		}
-	}
-
-	if up.Status().State == "running" {
-		return nil
-	}
-
-	if err := up.Start(spec); err != nil {
-		return fmt.Errorf("start process %q: %w", name, err)
 	}
 	return nil
 }
 
-// GetSpec returns the currently-registered spec for name, e.g. so a caller
-// can prefill an edit form before calling Update.
-func (m *Manager) GetSpec(name string) (process.Spec, error) {
-	m.mu.RLock()
-	up := m.processes[name]
-	m.mu.RUnlock()
+// start starts p after the processes it depends on. path leads from the first
+// process to p. Nothing in blocked is started.
+func (m *Manager) start(p *member, path []string, blocked map[*member]error) error {
+	if slices.Contains(path, p.name) {
+		return fmt.Errorf("process dependency cycle: %s", strings.Join(append(path, p.name), " -> "))
+	}
+	if err := blocked[p]; err != nil {
+		return err
+	}
+	path = append(slices.Clip(path), p.name)
 
-	if up == nil {
-		return process.Spec{}, fmt.Errorf("process %s not found", name)
+	spec := m.registry.specOf(p)
+	for _, name := range spec.DependsOn {
+		dependencies := m.registry.find(name)
+		if len(dependencies) == 0 {
+			return fmt.Errorf("process %q: dependency %q is not registered", p.name, name)
+		}
+		for _, dependency := range dependencies {
+			if err := m.start(dependency, path, blocked); err != nil {
+				return fmt.Errorf("process %q: dependency %q failed: %w", p.name, dependency.name, err)
+			}
+		}
 	}
 
-	return up.GetSpec(), nil
+	if p.Status().State == "running" {
+		return nil
+	}
+	if err := p.Supervisor.Start(spec); err != nil {
+		return fmt.Errorf("start process %q: %w", p.name, err)
+	}
+	return nil
 }
 
-// Recover reads spec.PIDFile and takes over the process recorded there, or
-// registers it as stopped if that one has ended. The process is never started.
-// Call this once at startup to re-attach to processes that survived a provisr
-// restart without triggering unwanted restarts of already-dead processes.
+// stop stops members at the same time. They stay registered.
+func stop(members []*member, wait time.Duration) error {
+	return forEach(members, func(p *member) error { return p.Supervisor.Stop(wait) })
+}
+
+// remove stops members at the same time and forgets those that have ended. One
+// that could not be stopped stays registered, so that it can be tried again.
+func (m *Manager) remove(members []*member, wait time.Duration) error {
+	return forEach(members, func(p *member) error {
+		if err := p.Remove(wait); err != nil {
+			return fmt.Errorf("remove process %q: %w", p.name, err)
+		}
+		m.registry.drop(p)
+		return nil
+	})
+}
+
+func forEach(members []*member, f func(*member) error) error {
+	errs := make([]error, len(members))
+	var running sync.WaitGroup
+	for i, p := range members {
+		running.Go(func() { errs[i] = f(p) })
+	}
+	running.Wait()
+	return errors.Join(errs...)
+}
+
+// GetSpec returns the spec that name was registered with, e.g. so a caller can
+// prefill an edit form before calling UpdateInstances. Name may be a process or
+// a base name. Instances and files are those of the whole set.
+func (m *Manager) GetSpec(name string) (process.Spec, error) {
+	_, spec, _, err := m.registry.setOf(name)
+	if err != nil {
+		return process.Spec{}, err
+	}
+	spec.Name = name
+	return spec, nil
+}
+
+// Recover takes over the process recorded in spec.PIDFile, or registers it as
+// stopped if that one has ended. The process is never started. Call this once
+// at startup to re-attach to processes that survived a provisr restart without
+// triggering unwanted restarts of already-dead processes.
+//
+// The next start uses spec. If spec has no command, a process that is taken over
+// keeps the spec in its PID file.
 //
 // It fails when it cannot find out whether the process runs, which includes
 // that one of spec.Detectors sees it running without a PID file to control it
 // by. It is registered as stopped then.
 func (m *Manager) Recover(spec process.Spec) error {
-	up := m.ensureProcess(spec.Name)
-	running, err := up.Recover(spec)
+	s, _, err := m.registry.addOrFind(spec)
 	if err != nil {
-		return fmt.Errorf("recover %q: %w", spec.Name, err)
+		return err
 	}
-	if running {
-		return nil
+	if _, err := m.registry.extend(s, spec.Expand()); err != nil {
+		return err
 	}
-	for _, d := range spec.Detectors {
-		if alive, _ := d.Alive(); alive {
-			return fmt.Errorf("recover %q: running according to %s, but not under control of provisr", spec.Name, d.Describe())
+	return forEach(m.registry.assign(s, spec), func(p *member) error {
+		running, err := m.recover(p)
+		if err != nil {
+			return fmt.Errorf("recover %q: %w", p.name, err)
 		}
+		if running {
+			return nil
+		}
+		for _, d := range spec.Detectors {
+			if alive, _ := d.Alive(); alive {
+				return fmt.Errorf("recover %q: running according to %s, but not under control of provisr", p.name, d.Describe())
+			}
+		}
+		return nil
+	})
+}
+
+func (m *Manager) recover(p *member) (running bool, err error) {
+	spec := m.registry.specOf(p)
+	running, err = p.Supervisor.Recover(spec)
+	if running && !spec.HasCommand() && spec.Name == p.set.base {
+		m.registry.assign(p.set, p.Supervisor.GetSpec())
 	}
-	return nil
+	return running, err
 }
 
 // Update replaces the spec of an already-registered process and immediately
-// restarts it under the new spec (stop, then start). The process must already
-// be registered; use Register/RegisterN to create a new one.
+// restarts it under the new spec. If that fails the old one is restored. Use
+// UpdateInstances for a process with several instances.
 func (m *Manager) Update(spec process.Spec, wait time.Duration) error {
-	if err := spec.Validate(); err != nil {
+	base, _, _, err := m.registry.setOf(spec.Name)
+	if err != nil {
 		return err
 	}
-	m.mu.RLock()
-	up := m.processes[spec.Name]
-	m.mu.RUnlock()
-
-	if up == nil {
-		return fmt.Errorf("process %s not found", spec.Name)
+	if base != spec.Name {
+		return fmt.Errorf("process %q is an instance of %q and cannot be updated alone", spec.Name, base)
 	}
-
-	if err := up.Stop(wait); err != nil {
-		return fmt.Errorf("update %q: stop failed: %w", spec.Name, err)
-	}
-
-	return m.startWithDependencies(spec.Name, spec, nil, make(map[string]bool), nil)
-}
-
-func processBaseName(currentName string, instances int) string {
-	if instances <= 1 {
-		return currentName
-	}
-	for i := 1; i <= instances; i++ {
-		suffix := fmt.Sprintf("-%d", i)
-		if strings.HasSuffix(currentName, suffix) {
-			return strings.TrimSuffix(currentName, suffix)
-		}
-	}
-	return currentName
-}
-
-func processInstanceNames(base string, instances int) []string {
-	if instances <= 1 {
-		return []string{base}
-	}
-
-	names := make([]string, 0, instances)
-	for i := 1; i <= instances; i++ {
-		names = append(names, fmt.Sprintf("%s-%d", base, i))
-	}
-	return names
-}
-
-// unregisterExact removes only the explicitly named processes. Process-set
-// reconciliation uses this instead of the public prefix-based bulk operation
-// so separately registered names such as "demo-canary" keep their historical
-// behavior without being treated as numbered instances during scaling.
-func (m *Manager) unregisterExact(names []string, wait time.Duration) error {
-	processes := make([]*Supervisor, 0, len(names))
-
-	m.mu.Lock()
-	for _, name := range names {
-		if up := m.processes[name]; up != nil {
-			processes = append(processes, up)
-			delete(m.processes, name)
-		}
-	}
-	m.mu.Unlock()
-
-	var firstErr error
-	for _, up := range processes {
-		if err := up.Remove(wait); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	_, err = m.UpdateInstances(base, spec, wait)
+	return err
 }
 
 // ProcessBase returns the persisted/base identity for a registered instance.
 func (m *Manager) ProcessBase(name string) (string, error) {
-	spec, err := m.GetSpec(name)
-	if err != nil {
-		return "", err
-	}
-	instances := spec.Instances
-	if instances < 1 {
-		instances = 1
-	}
-	return processBaseName(name, instances), nil
+	base, _, _, err := m.registry.setOf(name)
+	return base, err
 }
 
-// UpdateInstances replaces the process set containing currentName. A single
-// process is updated in place; a multi-instance process is reconciled as one
-// base-name set so command changes and instance-count changes apply to every
-// member consistently. It returns the base name used for persistence.
+// UpdateInstances replaces the spec of the set that currentName belongs to and
+// restarts it, with as many instances as spec says. If the new spec does not
+// start, the set is restored as it was. It returns the base name used for
+// persistence.
 func (m *Manager) UpdateInstances(currentName string, spec process.Spec, wait time.Duration) (string, error) {
-	current, err := m.GetSpec(currentName)
+	s, oldSpec, old, err := m.registry.beginUpdate(currentName)
 	if err != nil {
 		return "", err
 	}
+	defer m.registry.endUpdate(s)
 
-	currentInstances := current.Instances
-	if currentInstances < 1 {
-		currentInstances = 1
+	spec.Name = s.base
+	if err := spec.Validate(); err != nil {
+		return "", err
 	}
-	desiredInstances := spec.Instances
-	if desiredInstances < 1 {
-		desiredInstances = 1
+	// New names first: nothing was touched yet if one is taken.
+	added, err := m.registry.extend(s, spec.Expand())
+	if err != nil {
+		return "", fmt.Errorf("update process %q: %w", s.base, err)
 	}
+	wanted := slices.DeleteFunc(slices.Clone(old), func(p *member) bool { return !p.wanted() })
 
-	base := processBaseName(currentName, currentInstances)
-
-	if currentInstances == 1 && desiredInstances == 1 {
-		spec.Name = currentName
-		spec.Instances = 1
-		if err := m.Update(spec, wait); err != nil {
-			current.Name = currentName
-			current.Instances = 1
-			if rollbackErr := m.Update(current, wait); rollbackErr != nil {
-				return "", fmt.Errorf("update process %q failed: %v (rollback failed: %w)", currentName, err, rollbackErr)
-			}
-			return "", fmt.Errorf("update process %q failed: %w", currentName, err)
-		}
-		return currentName, nil
-	}
-
-	oldSpec := current
-	oldSpec.Name = base
-	oldSpec.Instances = currentInstances
-	spec.Name = base
-	spec.Instances = desiredInstances
-	oldNames := processInstanceNames(base, currentInstances)
-	oldNameSet := make(map[string]struct{}, len(oldNames))
-	for _, name := range oldNames {
-		oldNameSet[name] = struct{}{}
-	}
-	m.mu.RLock()
-	for _, name := range processInstanceNames(base, desiredInstances) {
-		if _, belongsToCurrentSet := oldNameSet[name]; belongsToCurrentSet {
-			continue
-		}
-		if _, exists := m.processes[name]; exists {
-			m.mu.RUnlock()
-			return "", fmt.Errorf("update process set %q: process %q is already registered", base, name)
+	if err = stop(old, wait); err == nil {
+		current := m.registry.assign(s, spec)
+		if err = m.startAll(current); err == nil {
+			surplus := slices.DeleteFunc(old, func(p *member) bool { return slices.Contains(current, p) })
+			return s.base, m.remove(surplus, wait)
 		}
 	}
-	m.mu.RUnlock()
 
-	if err := m.unregisterExact(oldNames, wait); err != nil {
-		return "", fmt.Errorf("update process set %q: stop failed: %w", base, err)
+	failed := fmt.Errorf("update process %q failed: %w", s.base, err)
+	rollback := errors.Join(m.remove(added, wait), stop(old, wait))
+	m.registry.assign(s, oldSpec)
+	rollback = errors.Join(rollback, m.startAll(wanted))
+	if rollback != nil {
+		return "", fmt.Errorf("%w (rollback failed: %w)", failed, rollback)
 	}
-	if err := m.RegisterN(spec); err != nil {
-		if rollbackErr := m.RegisterN(oldSpec); rollbackErr != nil {
-			return "", fmt.Errorf("update process set %q failed: %v (rollback failed: %w)", base, err, rollbackErr)
-		}
-		return "", fmt.Errorf("update process set %q failed: %w", base, err)
-	}
+	return "", failed
+}
 
+// UnregisterInstances removes the complete set that currentName belongs to and
+// returns its base name.
+func (m *Manager) UnregisterInstances(currentName string, wait time.Duration) (string, error) {
+	base, _, members, err := m.registry.setOf(currentName)
+	if err != nil {
+		return "", err
+	}
+	if err := m.unregister(members, wait); err != nil {
+		return "", err
+	}
 	return base, nil
 }
 
-// UnregisterInstances removes the complete persisted process set containing
-// currentName. Single-instance processes remove only currentName; numbered
-// instances remove the exact base-1..base-N set without touching unrelated
-// prefixed processes such as base-canary.
-func (m *Manager) UnregisterInstances(currentName string, wait time.Duration) (string, error) {
-	current, err := m.GetSpec(currentName)
-	if err != nil {
-		return "", err
+func (m *Manager) unregister(members []*member, wait time.Duration) error {
+	if err := m.registry.removable(members); err != nil {
+		return err
 	}
-	instances := current.Instances
-	if instances < 1 {
-		instances = 1
-	}
-	base := processBaseName(currentName, instances)
-	if err := m.unregisterExact(processInstanceNames(base, instances), wait); err != nil {
-		return "", err
-	}
-	return base, nil
+	return m.remove(members, wait)
 }
 
 // Stop stops a process without unregistering it
 func (m *Manager) Stop(name string, wait time.Duration) error {
-	m.mu.RLock()
-	up := m.processes[name]
-	m.mu.RUnlock()
-
-	if up == nil {
-		return fmt.Errorf("process %s not found", name)
-	}
-
-	return up.Stop(wait)
-}
-
-// Unregister stops and removes a process from management
-func (m *Manager) Unregister(name string, wait time.Duration) error {
-	m.mu.Lock()
-	up := m.processes[name]
-	if up == nil {
-		m.mu.Unlock()
-		return fmt.Errorf("process %s not found", name)
-	}
-
-	// Remove from processes map immediately to prevent new operations
-	delete(m.processes, name)
-	m.mu.Unlock()
-
-	// Stop the process
-	if err := up.Remove(wait); err != nil {
+	p, err := m.registry.process(name)
+	if err != nil {
 		return err
 	}
+	return p.Supervisor.Stop(wait)
+}
 
-	return nil
+// Unregister stops and removes a process from management. If it cannot be
+// stopped it stays registered.
+func (m *Manager) Unregister(name string, wait time.Duration) error {
+	p, err := m.registry.process(name)
+	if err != nil {
+		return err
+	}
+	return m.unregister([]*member{p}, wait)
 }
 
 // Status returns status for a single process
 func (m *Manager) Status(name string) (process.Status, error) {
-	m.mu.RLock()
-	up := m.processes[name]
-	m.mu.RUnlock()
-
-	if up == nil {
-		return process.Status{}, fmt.Errorf("process %s not found", name)
+	p, err := m.registry.process(name)
+	if err != nil {
+		return process.Status{}, err
 	}
-
-	return up.Status(), nil
+	return p.Status(), nil
 }
 
 // LogsSince returns captured stdout/stderr lines for name since the given
 // offset, plus the offset to pass as `since` on the next poll.
 func (m *Manager) LogsSince(name string, since uint64, limit int) ([]process.LogLine, uint64, error) {
-	m.mu.RLock()
-	up := m.processes[name]
-	m.mu.RUnlock()
-
-	if up == nil {
-		return nil, since, fmt.Errorf("process %s not found", name)
+	p, err := m.registry.process(name)
+	if err != nil {
+		return nil, since, err
 	}
-
-	lines, next := up.LogsSince(since, limit)
+	lines, next := p.Supervisor.LogsSince(since, limit)
 	return lines, next, nil
 }
 
-// StartAll starts all registered processes matching a base name pattern.
-func (m *Manager) StartAll(base string) error {
-	var names []string
-
-	m.mu.RLock()
-	for name := range m.processes {
-		if m.matchesPattern(name, base) {
-			names = append(names, name)
-		}
+// StartAll starts the processes that pattern means: a process, all instances of
+// a base name, or the matches of a pattern such as web*. An empty pattern means
+// all. StopAll, UnregisterAll, StatusAll and Count choose in the same way.
+func (m *Manager) StartAll(pattern string) error {
+	var errs []error
+	for _, p := range m.registry.find(pattern) {
+		errs = append(errs, m.start(p, nil, nil))
 	}
-	m.mu.RUnlock()
-	sort.Strings(names)
-
-	var firstErr error
-	for _, name := range names {
-		if status, err := m.Status(name); err == nil && status.State == "running" {
-			continue
-		}
-		if err := m.Start(name); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
+	return errors.Join(errs...)
 }
 
-// StopAll stops all processes matching a base name pattern
-func (m *Manager) StopAll(base string, wait time.Duration) error {
-	var processes []*Supervisor
-
-	m.mu.RLock()
-	for name, up := range m.processes {
-		if m.matchesPattern(name, base) {
-			processes = append(processes, up)
-		}
-	}
-	m.mu.RUnlock()
-
-	var firstErr error
-	for _, up := range processes {
-		if err := up.Stop(wait); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
-	return firstErr
+// StopAll stops the processes that pattern means, at the same time.
+func (m *Manager) StopAll(pattern string, wait time.Duration) error {
+	return stop(m.registry.find(pattern), wait)
 }
 
-// UnregisterAll stops and unregisters all processes matching a base name pattern
-func (m *Manager) UnregisterAll(base string, wait time.Duration) error {
-	var processes []*Supervisor
-	var names []string
-
-	m.mu.Lock()
-	for name, up := range m.processes {
-		if m.matchesPattern(name, base) {
-			processes = append(processes, up)
-			names = append(names, name)
-		}
-	}
-
-	// Remove all matched processes from map first
-	for _, name := range names {
-		delete(m.processes, name)
-	}
-	m.mu.Unlock()
-
-	// Stop all processes
-	var firstErr error
-	for _, up := range processes {
-		if err := up.Remove(wait); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-
-	return firstErr
+// UnregisterAll stops and unregisters the processes that pattern means.
+func (m *Manager) UnregisterAll(pattern string, wait time.Duration) error {
+	return m.unregister(m.registry.find(pattern), wait)
 }
 
-// StatusAll returns status for all processes matching a pattern, sorted by
-// name. Go's map iteration order is randomized per call, so without this
-// sort the same query would return processes in a different order every
-// time — visible as rows shuffling position on every poll in the UI.
-func (m *Manager) StatusAll(base string) ([]process.Status, error) {
-	statuses := make([]process.Status, 0) // Initialize as empty slice instead of nil
-
-	m.mu.RLock()
-	for name, up := range m.processes {
-		if m.matchesPattern(name, base) {
-			statuses = append(statuses, up.Status())
-		}
+// StatusAll returns the status of the processes that pattern means, sorted by
+// name.
+func (m *Manager) StatusAll(pattern string) ([]process.Status, error) {
+	statuses := make([]process.Status, 0) // never nil
+	for _, p := range m.registry.find(pattern) {
+		statuses = append(statuses, p.Status())
 	}
-	m.mu.RUnlock()
-
-	sort.Slice(statuses, func(i, j int) bool { return statuses[i].Name < statuses[j].Name })
-
 	return statuses, nil
 }
 
-// Count returns the number of running instances for a base name
-func (m *Manager) Count(base string) (int, error) {
+// Count returns how many of the processes that pattern means are running.
+func (m *Manager) Count(pattern string) (int, error) {
 	count := 0
-
-	m.mu.RLock()
-	for name, up := range m.processes {
-		if m.matchesPattern(name, base) {
-			status := up.Status()
-			if status.Running {
-				count++
-			}
+	for _, p := range m.registry.find(pattern) {
+		if p.Status().Running {
+			count++
 		}
 	}
-	m.mu.RUnlock()
-
 	return count, nil
 }
 
@@ -674,92 +463,18 @@ func (m *Manager) Shutdown() error {
 		collector.Stop()
 	}
 
-	// Shut down all processes
-	m.mu.RLock()
-	processes := make([]*Supervisor, 0, len(m.processes))
-	for _, up := range m.processes {
-		processes = append(processes, up)
-	}
-	m.mu.RUnlock()
-
-	errs := make([]error, len(processes))
-	var stopping sync.WaitGroup
-	for i, up := range processes {
-		stopping.Go(func() { errs[i] = up.Shutdown(shutdownWait) })
-	}
-	stopping.Wait()
-	return errors.Join(errs...)
+	return forEach(m.registry.find(""), func(p *member) error { return p.Supervisor.Shutdown(shutdownWait) })
 }
 
-// ensureProcess gets or creates a Supervisor for the given name
-func (m *Manager) ensureProcess(name string) *Supervisor {
+// newSupervisor creates the supervisor of a process with the shared resources.
+func (m *Manager) newSupervisor(spec process.Spec) *Supervisor {
+	p := NewSupervisor(spec, m.mergeEnv, m.emitter)
 	m.mu.RLock()
-	up := m.processes[name]
-	m.mu.RUnlock()
-
-	if up != nil {
-		return up
+	defer m.mu.RUnlock()
+	if len(m.histSinks) > 0 {
+		p.SetHistory(m.histSinks...)
 	}
-
-	m.mu.Lock()
-	// Double-check after acquiring write lock
-	up = m.processes[name]
-	if up == nil {
-		// Create new Supervisor with injected dependencies
-		spec := process.Spec{Name: name}
-		up = NewSupervisor(
-			spec,
-			m.mergeEnv,
-			m.emitter,
-		)
-		// Inject shared history sinks so that events work immediately
-		if len(m.histSinks) > 0 {
-			up.SetHistory(m.histSinks...)
-		}
-		m.processes[name] = up
-	}
-	m.mu.Unlock()
-
-	return up
-}
-
-// matchesPattern checks if a name matches a base pattern (supports wildcards)
-func (m *Manager) matchesPattern(name, pattern string) bool {
-	if pattern == "" || pattern == "*" {
-		return true
-	}
-
-	// Exact match
-	if name == pattern {
-		return true
-	}
-
-	// Simple wildcard matching
-	if strings.HasSuffix(pattern, "*") && strings.HasPrefix(pattern, "*") {
-		// Pattern like "*server*"
-		inner := strings.Trim(pattern, "*")
-		return strings.Contains(name, inner)
-	}
-
-	if strings.HasSuffix(pattern, "*") {
-		// Pattern like "web*"
-		prefix := strings.TrimSuffix(pattern, "*")
-		return strings.HasPrefix(name, prefix)
-	}
-
-	if strings.HasPrefix(pattern, "*") {
-		// Pattern like "*server"
-		suffix := strings.TrimPrefix(pattern, "*")
-		return strings.HasSuffix(name, suffix)
-	}
-
-	// Base name matching historically includes all prefixed names. Public
-	// bulk operations retain this behavior for backward compatibility.
-	if strings.HasPrefix(name, pattern+"-") {
-		return true
-	}
-
-	return false
+	return p
 }
 
 // mergeEnv merges global and process-specific environment variables
@@ -771,81 +486,71 @@ func (m *Manager) mergeEnv(spec process.Spec) []string {
 	return envManager.Merge(spec.Env)
 }
 
-// ApplyConfig loads processes from PID files and reconciles running processes with the given specs.
-// Behavior:
-// 1) For each desired spec (expanding Instances), if a PID file is present and alive, recover it.
-// 2) Otherwise, start the process from the spec.
-// 3) Any managed process whose name is not present in the desired set will be gracefully shut down and cleaned up.
+// ApplyConfig makes specs the registered processes:
+//  1. Processes that are not in specs are stopped and removed.
+//  2. A process that still runs according to its PID file is taken over.
+//  3. Everything else is started, dependencies first.
+//
+// A process that runs already is not restarted; the next Start uses its new
+// spec. One process that fails does not keep the others from starting. One that
+// could not be examined is not started, as it might run twice.
 func (m *Manager) ApplyConfig(specs []process.Spec) error {
-	// Build desired instances map: name -> instance spec
-	desired := make(map[string]process.Spec)
-	for _, s := range specs {
-		if s.Instances <= 1 {
-			ds := s
-			ds.Name = s.Name
-			desired[ds.Name] = ds
+	wanted := make(map[string]string) // process name -> base name
+	bases := make(map[string]bool)
+	for _, spec := range specs {
+		if bases[spec.Name] {
+			return fmt.Errorf("apply config: duplicate process name %q", spec.Name)
+		}
+		bases[spec.Name] = true
+	}
+	for _, spec := range specs {
+		for _, one := range spec.Expand() {
+			if _, taken := wanted[one.Name]; taken || one.Name != spec.Name && bases[one.Name] {
+				return fmt.Errorf("apply config: duplicate process name %q", one.Name)
+			}
+			wanted[one.Name] = spec.Name
+		}
+	}
+
+	var surplus []*member
+	for _, p := range m.registry.find("") {
+		if base, ok := wanted[p.name]; !ok || base != p.set.base {
+			surplus = append(surplus, p)
+		}
+	}
+	var errs []error
+	if err := m.unregister(surplus, shutdownWait); err != nil {
+		errs = append(errs, fmt.Errorf("apply config: %w", err))
+	}
+
+	// Register everything before starting anything, so that dependencies may
+	// refer to a process further down.
+	var members []*member
+	for _, spec := range specs {
+		s, _, err := m.registry.addOrFind(spec)
+		if err == nil {
+			_, err = m.registry.extend(s, spec.Expand())
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("apply config %q: %w", spec.Name, err))
 			continue
 		}
-		for i := 1; i <= s.Instances; i++ {
-			ds := s
-			ds.Name = fmt.Sprintf("%s-%d", s.Name, i)
-			desired[ds.Name] = ds
+		members = append(members, m.registry.assign(s, spec)...)
+	}
+
+	unknown := make(map[*member]error)
+	for _, p := range members {
+		if _, err := m.recover(p); err != nil {
+			unknown[p] = err
 		}
 	}
-
-	// Register every desired name before starting any of them so dependencies
-	// may refer forward to another process in the same configuration.
-	for name := range desired {
-		m.ensureProcess(name)
-	}
-
-	// Recover desired processes from PID files before resolving starts.
-	for name, ds := range desired {
-		up := m.ensureProcess(name)
-
-		// Try recover from PID file if configured
-		if ds.PIDFile != "" {
-			// An error must abort, to avoid starting a duplicate of a process
-			// that could not be examined.
-			ds.Name = name
-			if _, err := up.Recover(ds); err != nil {
-				return fmt.Errorf("apply config %q: %w", name, err)
-			}
-		}
-
-	}
-
-	// Start through the same dependency-aware path used by the API and groups.
-	names := make([]string, 0, len(desired))
-	for name := range desired {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err := m.startWithDependencies(name, desired[name], desired, make(map[string]bool), nil); err != nil {
-			return fmt.Errorf("apply config %q: %w", name, err)
+	slices.SortFunc(members, func(a, b *member) int { return cmp.Compare(a.name, b.name) })
+	for _, p := range members {
+		if err := m.start(p, nil, unknown); err != nil {
+			errs = append(errs, fmt.Errorf("apply config %q: %w", p.name, err))
 		}
 	}
-
-	// Then, stop and cleanup processes that are no longer desired
-	m.mu.RLock()
-	existing := make(map[string]*Supervisor, len(m.processes))
-	for n, up := range m.processes {
-		existing[n] = up
-	}
-	m.mu.RUnlock()
-
-	for name, up := range existing {
-		if _, ok := desired[name]; !ok {
-			_ = up.Remove(shutdownWait)
-			// Remove from map
-			m.mu.Lock()
-			delete(m.processes, name)
-			m.mu.Unlock()
-		}
-	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
 // InstanceGroup defines a group of processes to be managed together
@@ -907,15 +612,8 @@ func (m *Manager) InstanceGroupStatus(groupName string) (map[string][]process.St
 
 	result := make(map[string][]process.Status)
 
-	for _, member := range group.Members {
-		// Get all instances of this member (e.g., web-1, web-2)
-		statuses, err := m.StatusAll(member.Name)
-		if err != nil {
-			// If no processes found, add empty entry
-			result[member.Name] = []process.Status{}
-		} else {
-			result[member.Name] = statuses
-		}
+	for _, spec := range group.Members {
+		result[spec.Name], _ = m.StatusAll(spec.Name)
 	}
 
 	return result, nil
@@ -928,28 +626,19 @@ func (m *Manager) InstanceGroupStart(groupName string) error {
 		return err
 	}
 
-	var firstError error
-	for _, member := range group.Members {
-		instances := member.Instances
-		if instances < 1 {
-			instances = 1
+	var errs []error
+	for _, spec := range group.Members {
+		members := m.registry.find(spec.Name)
+		if len(members) == 0 {
+			errs = append(errs, fmt.Errorf("failed to start %s: %w", spec.Name, errNotFound(spec.Name)))
 		}
-		// Start all instances of this member
-		for i := 1; i <= instances; i++ {
-			instanceName := member.Name
-			if instances > 1 {
-				instanceName = fmt.Sprintf("%s-%d", member.Name, i)
-			}
-			if err := m.Start(instanceName); err != nil {
-				if firstError == nil {
-					firstError = fmt.Errorf("failed to start %s: %w", instanceName, err)
-				}
-				// Continue starting other processes even if one fails
+		for _, p := range members {
+			if err := m.start(p, nil, nil); err != nil {
+				errs = append(errs, fmt.Errorf("failed to start %s: %w", p.name, err))
 			}
 		}
 	}
-
-	return firstError
+	return errors.Join(errs...)
 }
 
 // InstanceGroupStop stops all processes in an instance group
@@ -959,18 +648,13 @@ func (m *Manager) InstanceGroupStop(groupName string, wait time.Duration) error 
 		return err
 	}
 
-	var firstError error
-	for _, member := range group.Members {
-		// Stop all instances of this member base
-		if err := m.StopAll(member.Name, wait); err != nil {
-			if firstError == nil {
-				firstError = fmt.Errorf("failed to stop %s: %w", member.Name, err)
-			}
-			// Continue stopping other processes even if one fails
+	var errs []error
+	for _, spec := range group.Members {
+		if err := m.StopAll(spec.Name, wait); err != nil {
+			errs = append(errs, fmt.Errorf("failed to stop %s: %w", spec.Name, err))
 		}
 	}
-
-	return firstError
+	return errors.Join(errs...)
 }
 
 // GetProcessMetrics returns the latest metrics for a specific process

@@ -210,3 +210,22 @@ func TestCreateCronJobRejectsDuplicateName(t *testing.T) {
 		t.Fatalf("expected 400 for duplicate name, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// The instances of a configured process are as locked as the process itself,
+// whichever name the request uses.
+func TestInlineConfiguredInstancesAreBlocked(t *testing.T) {
+	mgr := core.New()
+	defer func() { _ = mgr.Shutdown() }()
+	if err := mgr.Recover(core.Spec{Name: "cfgproc", Command: "sleep 5", Instances: 2, InlineConfig: true}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewRouter(mgr, "").Handler()
+	for _, query := range []string{"name=cfgproc-1", "base=cfgproc"} {
+		if rec := doReq(t, h, http.MethodPost, "/unregister?"+query, nil); rec.Code != http.StatusConflict {
+			t.Errorf("unregister %s: expected 409, got %d: %s", query, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := doReq(t, h, http.MethodPost, "/update", core.Spec{Name: "cfgproc-1", Command: "true"}); rec.Code != http.StatusConflict {
+		t.Errorf("update: expected 409, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

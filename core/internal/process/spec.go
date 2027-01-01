@@ -97,6 +97,11 @@ func (s *Spec) Validate() error {
 	return nil
 }
 
+// HasCommand reports whether the spec says what to run.
+func (s *Spec) HasCommand() bool {
+	return len(s.Args) > 0 || strings.TrimSpace(s.Command) != ""
+}
+
 func (s *Spec) DeepCopy() *Spec {
 	if s == nil {
 		return nil

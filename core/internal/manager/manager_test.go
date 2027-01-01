@@ -44,8 +44,8 @@ func TestNewManager(t *testing.T) {
 		t.Fatal("NewManager() returned nil")
 	}
 
-	if mgr.processes == nil {
-		t.Error("processes map not initialized")
+	if mgr.registry == nil {
+		t.Error("registry not initialized")
 	}
 
 	if mgr.envManager == nil {
@@ -521,10 +521,7 @@ func TestManagerHelperMethods(t *testing.T) {
 	}
 }
 
-func TestManagerInternalHelpers(t *testing.T) {
-	mgr := NewManager()
-
-	// Test matchesPattern method
+func TestMatches(t *testing.T) {
 	testCases := []struct {
 		name     string
 		pattern  string
@@ -538,15 +535,13 @@ func TestManagerInternalHelpers(t *testing.T) {
 		{"web-server-1", "*", true},
 		{"web-server-1", "web-server-1", true},
 		{"web-server-1", "web-server-2", false},
-		{"web-server-1", "web-server", true},
-		{"web-server-canary", "web-server", true},
-		{"web-server-1-extra", "web-server", true},
+		{"web-server-1", "web-server", false},
 	}
 
 	for _, tc := range testCases {
-		result := mgr.matchesPattern(tc.name, tc.pattern)
+		result := matches(tc.name, tc.pattern)
 		if result != tc.expected {
-			t.Errorf("matchesPattern('%s', '%s') = %v, expected %v",
+			t.Errorf("matches('%s', '%s') = %v, expected %v",
 				tc.name, tc.pattern, result, tc.expected)
 		}
 	}
@@ -1038,7 +1033,7 @@ func TestManagerProcessCoordination(t *testing.T) {
 	assert.True(t, allRestarted, "All processes should restart successfully")
 
 	// Get final status count
-	statuses, err := manager.StatusAll("test-coord")
+	statuses, err := manager.StatusAll("test-coord-*")
 	require.NoError(t, err)
 
 	runningCount := 0

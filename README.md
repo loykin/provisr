@@ -360,6 +360,19 @@ and on Windows its children are not stopped with it.
 A child that moves to another process group or session (Unix), or that breaks
 away from its job object (Windows), is out of reach of provisr.
 
+### Multiple Instances
+
+With `instances = 3` the process `web` runs as `web-1`, `web-2` and `web-3`. Each
+one has files of its own: `web.pid` becomes `web-1.pid`, and a `stdout_path` of
+`out.log` becomes `out-1.log`.
+
+In the HTTP API, `base=web` means exactly these instances. Use a pattern such as
+`wildcard=web*` for everything that starts with `web`. The same holds for
+`depends_on` and groups: `web` means all of its instances and nothing else.
+
+Stop such a process before upgrading from a version in which all instances
+shared `web.pid`; otherwise they are not found again and are started twice.
+
 ### CronJob Example
 
 ```toml

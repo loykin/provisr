@@ -59,6 +59,8 @@ func TestProcessMetricsEndpoints(t *testing.T) {
 		collector.AddToHistoryForTesting(name, metric)
 	}
 
+	registerStopped(t, mgr, core.Spec{Name: "app", Instances: 2}, core.Spec{Name: "web-1"})
+
 	router := NewRouter(mgr, "/api")
 	ts := httptest.NewServer(router.Handler())
 	defer ts.Close()
@@ -308,6 +310,17 @@ func TestAPIEndpointsProcessMetrics(t *testing.T) {
 	})
 }
 
+// registerStopped makes processes known without starting them, so that nothing
+// but the test adds metrics for them.
+func registerStopped(t *testing.T, mgr *core.Manager, specs ...core.Spec) {
+	t.Helper()
+	t.Cleanup(func() { _ = mgr.Shutdown() })
+	for _, spec := range specs {
+		spec.Command = "sleep 1"
+		require.NoError(t, mgr.Recover(spec))
+	}
+}
+
 func TestProcessMetricsGroupEdgeCases(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -323,21 +336,23 @@ func TestProcessMetricsGroupEdgeCases(t *testing.T) {
 
 	// Add test metrics with various naming patterns
 	testMetrics := map[string]core.ProcessMetrics{
-		"app":           {PID: 1111, Name: "app", CPUPercent: 5.0, MemoryMB: 50.0},
+		"app-canary":    {PID: 1111, Name: "app-canary", CPUPercent: 5.0, MemoryMB: 50.0},
 		"app-1":         {PID: 1234, Name: "app-1", CPUPercent: 15.5, MemoryMB: 128.0},
 		"app-2":         {PID: 5678, Name: "app-2", CPUPercent: 25.0, MemoryMB: 256.0},
-		"application-1": {PID: 9999, Name: "application-1", CPUPercent: 10.0, MemoryMB: 64.0},
+		"application":   {PID: 9999, Name: "application", CPUPercent: 10.0, MemoryMB: 64.0},
 	}
 
 	for name, metric := range testMetrics {
 		collector.AddToHistoryForTesting(name, metric)
 	}
 
+	registerStopped(t, mgr, core.Spec{Name: "app", Instances: 2}, core.Spec{Name: "app-canary"}, core.Spec{Name: "application"})
+
 	router := NewRouter(mgr, "/api")
 	ts := httptest.NewServer(router.Handler())
 	defer ts.Close()
 
-	t.Run("base matches exact name and instances", func(t *testing.T) {
+	t.Run("base means its instances only", func(t *testing.T) {
 		resp, err := http.Get(ts.URL + "/api/metrics/group?base=app")
 		require.NoError(t, err)
 		defer func() { _ = resp.Body.Close() }()
@@ -348,16 +363,16 @@ func TestProcessMetricsGroupEdgeCases(t *testing.T) {
 		err = json.NewDecoder(resp.Body).Decode(&result)
 		require.NoError(t, err)
 
-		// Should match "app", "app-1", and "app-2" but not "application-1"
-		assert.Equal(t, float64(3), result["process_count"])
-		assert.Equal(t, float64(45.5), result["total_cpu"]) // 5.0 + 15.5 + 25.0
+		// Should match "app-1" and "app-2", but not what only starts like them
+		assert.Equal(t, float64(2), result["process_count"])
+		assert.Equal(t, float64(40.5), result["total_cpu"]) // 15.5 + 25.0
 
 		processes, ok := result["processes"].(map[string]interface{})
 		assert.True(t, ok)
-		assert.Contains(t, processes, "app")
+		assert.NotContains(t, processes, "app-canary")
 		assert.Contains(t, processes, "app-1")
 		assert.Contains(t, processes, "app-2")
-		assert.NotContains(t, processes, "application-1")
+		assert.NotContains(t, processes, "application")
 	})
 
 	t.Run("base with different prefix", func(t *testing.T) {
@@ -371,13 +386,13 @@ func TestProcessMetricsGroupEdgeCases(t *testing.T) {
 		err = json.NewDecoder(resp.Body).Decode(&result)
 		require.NoError(t, err)
 
-		// Should match "application-1" but not the "app*" processes
+		// Should match "application" but not the "app*" processes
 		assert.Equal(t, float64(1), result["process_count"])
 		assert.Equal(t, float64(10.0), result["total_cpu"])
 
 		processes, ok := result["processes"].(map[string]interface{})
 		assert.True(t, ok)
-		assert.Contains(t, processes, "application-1")
+		assert.Contains(t, processes, "application")
 		assert.NotContains(t, processes, "app")
 		assert.NotContains(t, processes, "app-1")
 		assert.NotContains(t, processes, "app-2")

@@ -205,6 +205,27 @@ func TestContract_AsyncHookCompletes(t *testing.T) {
 	hook.WaitMarks(t, 1)
 }
 
+func TestContract_InstancesDoNotSharePIDFile(t *testing.T) {
+	t.Parallel()
+	p := testproc.New(t, testproc.Beat)
+	dir := t.TempDir()
+	spec := specFor("web", p)
+	spec.Instances = 2
+	spec.PIDFile = filepath.Join(dir, "web.pid")
+	m := NewManager()
+	t.Cleanup(func() { _ = m.StopAll("web-*", time.Second) })
+	if err := m.RegisterN(spec); err != nil {
+		t.Fatalf("RegisterN: %v", err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("2 instances wrote %d PID file(s): %v", len(files), files)
+	}
+}
+
 // Not parallel: it counts goroutines of the whole test binary.
 func TestContract_UnregisterReleasesGoroutines(t *testing.T) {
 	p := testproc.New(t, testproc.Once)

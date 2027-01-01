@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -767,19 +766,6 @@ func (r *Router) handleRegister(c *gin.Context) {
 	if !ok {
 		return
 	}
-	registrationNames := []string{spec.Name}
-	if spec.Instances > 1 {
-		registrationNames = make([]string, 0, spec.Instances)
-		for i := 1; i <= spec.Instances; i++ {
-			registrationNames = append(registrationNames, fmt.Sprintf("%s-%d", spec.Name, i))
-		}
-	}
-	for _, name := range registrationNames {
-		if _, err := r.mgr.GetSpec(name); err == nil {
-			writeJSON(c, http.StatusBadRequest, errorResp{Error: fmt.Sprintf("process %q is already registered", name)})
-			return
-		}
-	}
 	backup, err := r.backupProgramFile(spec.Name)
 	if err != nil {
 		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
@@ -792,9 +778,6 @@ func (r *Router) handleRegister(c *gin.Context) {
 		return
 	}
 	if err := r.mgr.RegisterN(spec); err != nil {
-		for _, name := range registrationNames {
-			_ = r.mgr.Unregister(name, 5*time.Second)
-		}
 		if restoreErr := r.restoreProgramFile(spec.Name, backup); restoreErr != nil {
 			writeJSON(c, http.StatusInternalServerError, errorResp{Error: fmt.Sprintf("%v; rollback failed: %v", err, restoreErr)})
 			return
@@ -1619,11 +1602,14 @@ func (r *Router) handleProcessMetricsGroup(c *gin.Context) {
 	var totalMemory float64
 	var processCount int
 
-	// Filter metrics for processes matching the base pattern
-	for name, metrics := range allMetrics {
-		// Check if this process belongs to the base group (e.g., demo-app-1, demo-app-2 belong to demo-app)
-		if strings.HasPrefix(name, base+"-") || name == base {
-			groupMetrics[name] = metrics
+	statuses, err := r.mgr.StatusAll(base)
+	if err != nil {
+		writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
+		return
+	}
+	for _, status := range statuses {
+		if metrics, ok := allMetrics[status.Name]; ok {
+			groupMetrics[status.Name] = metrics
 			totalCPU += metrics.CPUPercent
 			totalMemory += metrics.MemoryMB
 			processCount++

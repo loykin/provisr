@@ -30,20 +30,14 @@ func New(mgr *manager.Manager) *Group { return &Group{mgr: mgr} }
 func (g *Group) Start(gs ServiceGroup) error {
 	started := make([]process.Spec, 0, len(gs.Members))
 	for _, m := range gs.Members {
-		var err error
-		if m.Instances > 1 {
-			err = g.mgr.RegisterN(m)
-		} else {
-			err = g.mgr.Register(m)
-		}
-		if err != nil {
+		started = append(started, m) // some of its instances may run even if it fails
+		if err := g.mgr.Register(m); err != nil {
 			// rollback: stop previously started members
 			for i := len(started) - 1; i >= 0; i-- {
 				_ = g.mgr.StopAll(started[i].Name, 2*time.Second)
 			}
 			return fmt.Errorf("group %s start failed on %s: %w", gs.Name, m.Name, err)
 		}
-		started = append(started, m)
 	}
 	return nil
 }

@@ -72,8 +72,13 @@ func findRunning(spec process.Spec) (*instance.Instance, process.Spec, error) {
 	if err != nil {
 		return nil, spec, err
 	}
-	// It runs what the file says, not what the configuration says now.
+	// Every later start uses the configuration of today. The file only helps out
+	// when the caller does not know the command.
+	if spec.HasCommand() {
+		return i, spec, nil
+	}
 	saved.Name = spec.Name
+	saved.Instances = 1
 	saved.PIDFile = spec.PIDFile
 	saved.InlineConfig = spec.InlineConfig // not part of the file
 	return i, *saved, nil
