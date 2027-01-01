@@ -45,8 +45,7 @@ Example completed
 - **ttl_seconds_after_finished**: Auto-cleanup delay after completion
 
 ### Restart Policy
-- **Never**: Don't restart failed instances (rely on backoff_limit)
-- **OnFailure**: Restart failed instances
+- **Never**, **OnFailure**: Both run failed instances again, up to `backoff_limit`
 
 ## Job Lifecycle
 

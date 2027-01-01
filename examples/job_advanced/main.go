@@ -62,7 +62,7 @@ func main() {
 	fmt.Println("\n--- Example 3: Indexed Completion Job ---")
 	indexedJob := provisr.JobSpec{
 		Name:           "indexed-process",
-		Command:        "sh -c 'echo Processing item $INDEX; sleep 1'",
+		Command:        "sh -c 'echo Processing item $JOB_COMPLETION_INDEX; sleep 1'",
 		Parallelism:    int32Ptr(2),
 		Completions:    int32Ptr(4),
 		CompletionMode: "Indexed", // Each completion represents a specific index

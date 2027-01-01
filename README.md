@@ -446,9 +446,18 @@ Jobs are used for one-time task execution with support for:
 | `completions`                | int32    | Required successful completions (default: 1)      |
 | `backoff_limit`              | int32    | Maximum retry attempts (default: 6)               |
 | `completion_mode`            | string   | "NonIndexed" or "Indexed" (default: "NonIndexed") |
-| `restart_policy`             | string   | "Never" or "OnFailure" (default: "Never")         |
+| `restart_policy`             | string   | "Never" or "OnFailure"; both behave the same       |
 | `active_deadline_seconds`    | int64    | Job timeout in seconds                            |
 | `ttl_seconds_after_finished` | int32    | Auto-cleanup delay                                |
+
+The processes of a job are named `<job>-0`, `<job>-1` and so on, and get their
+number as `JOB_COMPLETION_INDEX`. A failed run is repeated after one second,
+with the same number in `Indexed` mode and with the next one otherwise, until
+more than `backoff_limit` runs have failed.
+
+A job is finished once all of its processes have ended, also when it is deleted
+or exceeds its deadline. With `ttl_seconds_after_finished` it then disappears
+from the list after that time.
 ### CronJobs
 
 CronJobs schedule Jobs to run periodically with support for:
@@ -558,7 +567,7 @@ Provisr supports Kubernetes-style lifecycle hooks that allow you to run commands
 - **PreStart**: Run before the main process starts (blocking by default)
 - **PostStart**: Run after the main process starts (can be async)
 - **PreStop**: Run before stopping the main process (blocking by default)
-- **PostStop**: Run after the main process stops (blocking by default)
+- **PostStop**: Run after the main process stops for good: it was asked to stop, or it ended and `auto_restart` is off (blocking by default)
 
 ### Hook Configuration
 

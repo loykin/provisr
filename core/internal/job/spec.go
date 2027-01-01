@@ -153,23 +153,11 @@ func (j *Spec) ToProcessSpec() *process.Spec {
 		WorkDir:     j.WorkDir,
 		Env:         append([]string(nil), j.Env...),
 		Log:         j.Log,
-		AutoRestart: false,
+		AutoRestart: false, // the Job itself tries again, whatever the restart policy
 		Lifecycle:   j.Lifecycle.DeepCopy(),
 	}
 
-	// Configure restart policy
-	if j.RestartPolicy == string(RestartPolicyOnFailure) {
-		spec.AutoRestart = true
-		if j.BackoffLimit != nil {
-			spec.RetryCount = uint32(*j.BackoffLimit)
-		} else {
-			spec.RetryCount = 6 // Default k8s backoff limit
-		}
-	}
-
-	// Job owns parallelism and creates one JobProcess per execution slot.
-	// Expanding instances again in Manager.RegisterN would multiply workers
-	// and leave this Job monitoring a base name that was never registered.
+	// Job owns parallelism and starts one process per run.
 	spec.Instances = 1
 
 	return spec

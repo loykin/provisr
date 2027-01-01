@@ -156,11 +156,8 @@ func TestJobSpec_LifecycleWithJobSettings(t *testing.T) {
 	if processSpec.Instances != 1 {
 		t.Errorf("ToProcessSpec() Instances = %d, want 1; Job manages parallelism", processSpec.Instances)
 	}
-	if processSpec.RetryCount != uint32(backoffLimit) {
-		t.Errorf("ToProcessSpec() RetryCount = %d, want %d", processSpec.RetryCount, backoffLimit)
-	}
-	if !processSpec.AutoRestart {
-		t.Error("ToProcessSpec() AutoRestart = false, want true for OnFailure restart policy")
+	if processSpec.AutoRestart {
+		t.Error("ToProcessSpec() AutoRestart = true, but the Job itself tries again")
 	}
 
 	// Test that lifecycle hooks are preserved

@@ -1,55 +1,82 @@
 package job
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/loykin/provisr/core/observability"
 )
 
-// Manager manages jobs
+// Manager finds jobs by name. Its lock only guards the map: nobody waits for a
+// process while holding it.
 type Manager struct {
-	mu             sync.RWMutex
-	jobs           map[string]*Job
-	processManager ProcessRunner
+	processes ProcessRunner
+
+	mu     sync.RWMutex
+	jobs   map[string]*Job
+	closed bool
 }
 
 // NewManager creates a new job manager
-func NewManager(processManager ProcessRunner) *Manager {
-	return &Manager{
-		jobs:           make(map[string]*Job),
-		processManager: processManager,
-	}
+func NewManager(processes ProcessRunner) *Manager {
+	return &Manager{processes: processes, jobs: make(map[string]*Job)}
 }
 
 // CreateJob creates and starts a new job.
 func (m *Manager) CreateJob(spec Spec) (*Job, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if err := spec.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid job spec: %w", err)
 	}
+	return m.replace(nil, spec)
+}
 
-	if _, exists := m.jobs[spec.Name]; exists {
-		return nil, fmt.Errorf("job %q already exists", spec.Name)
+// replace starts spec in place of old, which is nil if the name must be free.
+func (m *Manager) replace(old *Job, spec Spec) (*Job, error) {
+	m.mu.Lock()
+	switch {
+	case m.closed:
+		m.mu.Unlock()
+		return nil, errors.New("job manager is shut down")
+	case m.jobs[spec.Name] != old:
+		m.mu.Unlock()
+		if old == nil {
+			return nil, fmt.Errorf("job %q already exists", spec.Name)
+		}
+		return nil, fmt.Errorf("job %q was deleted or replaced in the meantime", spec.Name)
 	}
-
-	j := NewJob(spec, m.processManager)
+	j := start(spec, m.processes)
 	m.jobs[spec.Name] = j
+	m.mu.Unlock()
 
-	if err := j.Start(); err != nil {
-		delete(m.jobs, spec.Name)
-		return nil, fmt.Errorf("failed to start job: %w", err)
+	if old != nil {
+		m.Observe(observability.Event{Kind: observability.JobDeleted, Name: spec.Name})
 	}
-	slog.Info("Job created and started", "name", spec.Name)
+	m.Observe(observability.Event{Kind: observability.JobStarted, Name: spec.Name, Phase: string(JobPhaseRunning)})
 
-	m.processManager.Observe(observability.Event{Kind: observability.JobStarted, Name: spec.Name, Phase: string(JobPhaseRunning)})
-
+	if ttl := spec.TTLSecondsAfterFinished; ttl != nil {
+		go func() {
+			<-j.Done()
+			time.AfterFunc(time.Duration(*ttl)*time.Second, func() { m.forget(spec.Name, j) })
+		}()
+	}
 	return j, nil
+}
+
+// forget removes j, unless its name belongs to another job by now.
+func (m *Manager) forget(name string, j *Job) {
+	m.mu.Lock()
+	found := m.jobs[name] == j
+	if found {
+		delete(m.jobs, name)
+	}
+	m.mu.Unlock()
+	if found {
+		m.Observe(observability.Event{Kind: observability.JobDeleted, Name: name})
+		slog.Info("Job deleted", "name", name)
+	}
 }
 
 // GetJob retrieves a job by name
@@ -72,7 +99,17 @@ func (m *Manager) ListJobs() map[string]*Job {
 	return jobs
 }
 
-// UpdateJob updates a job (stops the old one and starts a new one)
+// GetJobStatus returns status for all jobs
+func (m *Manager) GetJobStatus() map[string]JobStatus {
+	status := make(map[string]JobStatus)
+	for name, job := range m.ListJobs() {
+		status[name] = job.GetStatus()
+	}
+	return status
+}
+
+// UpdateJob stops a job and starts it again with a new spec. The new one is not
+// started while a process of the old one is still running.
 func (m *Manager) UpdateJob(name string, spec Spec) error {
 	if spec.Name != name {
 		return fmt.Errorf("job name cannot be changed from %q to %q", name, spec.Name)
@@ -80,177 +117,55 @@ func (m *Manager) UpdateJob(name string, spec Spec) error {
 	if err := spec.Validate(); err != nil {
 		return fmt.Errorf("invalid job spec: %w", err)
 	}
-
-	m.mu.RLock()
-	old, exists := m.jobs[name]
+	old, exists := m.GetJob(name)
 	if !exists {
-		m.mu.RUnlock()
 		return fmt.Errorf("job %q not found", name)
 	}
-	oldSpec := old.GetSpec()
-	m.mu.RUnlock()
-
-	// Delete existing job
-	if err := m.DeleteJob(name); err != nil {
-		return fmt.Errorf("failed to delete existing job: %w", err)
+	if err := old.Stop(); err != nil {
+		return fmt.Errorf("job %q was stopped but not updated: %w", name, err)
 	}
-
-	// Create new job with updated spec
-	if _, err := m.CreateJob(spec); err != nil {
-		if _, restoreErr := m.CreateJob(oldSpec); restoreErr != nil {
-			return fmt.Errorf("failed to create updated job: %v; failed to restore original job: %w", err, restoreErr)
-		}
-		return fmt.Errorf("failed to create updated job; original job restored: %w", err)
-	}
-	return nil
+	_, err := m.replace(old, spec)
+	return err
 }
 
-// DeleteJob deletes a job
+// DeleteJob stops a job and removes it. An error means that one of its processes
+// did not end; it can still be found among the processes.
 func (m *Manager) DeleteJob(name string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	job, exists := m.jobs[name]
+	j, exists := m.GetJob(name)
 	if !exists {
 		return fmt.Errorf("job %q not found", name)
 	}
-
-	// Stop and cleanup job
-	if err := job.Stop(); err != nil {
-		slog.Warn("Failed to stop job during deletion", "name", name, "error", err)
+	err := j.Stop()
+	m.forget(name, j)
+	if err != nil {
+		return fmt.Errorf("job %q was deleted: %w", name, err)
 	}
-
-	if err := job.Cleanup(); err != nil {
-		slog.Warn("Failed to cleanup job during deletion", "name", name, "error", err)
-	}
-
-	delete(m.jobs, name)
-
-	// Update metrics
-	m.processManager.Observe(observability.Event{Kind: observability.JobDeleted, Name: name})
-
-	slog.Info("Job deleted", "name", name)
 	return nil
 }
 
-func (m *Manager) Observe(event observability.Event) { m.processManager.Observe(event) }
+func (m *Manager) Observe(event observability.Event) { m.processes.Observe(event) }
 
-// CleanupCompletedJobs removes completed jobs based on their TTL
-func (m *Manager) CleanupCompletedJobs() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	var toDelete []string
-	for name, job := range m.jobs {
-		status := job.GetStatus()
-
-		// Skip if job is still running
-		if status.Phase == JobPhaseRunning || status.Phase == JobPhasePending {
-			continue
-		}
-
-		// Check TTL
-		spec := job.GetSpec()
-		if spec.TTLSecondsAfterFinished != nil && status.CompletionTime != nil {
-			ttl := time.Duration(*spec.TTLSecondsAfterFinished) * time.Second
-			if time.Since(*status.CompletionTime) > ttl {
-				toDelete = append(toDelete, name)
-			}
-		}
-	}
-
-	// Delete expired jobs
-	for _, name := range toDelete {
-		job := m.jobs[name]
-		if err := job.Cleanup(); err != nil {
-			slog.Warn("Failed to cleanup expired job", "name", name, "error", err)
-		}
-		delete(m.jobs, name)
-		slog.Info("Cleaned up expired job", "name", name)
-	}
-}
-
-// GetJobsByPattern returns jobs matching a pattern
-func (m *Manager) GetJobsByPattern(pattern string) map[string]*Job {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	jobs := make(map[string]*Job)
-	for name, job := range m.jobs {
-		if matchesPattern(name, pattern) {
-			jobs[name] = job
-		}
-	}
-	return jobs
-}
-
-// StartCleanupWorker starts a background worker to clean up completed jobs
-func (m *Manager) StartCleanupWorker() {
-	go func() {
-		ticker := time.NewTicker(1 * time.Minute)
-		defer ticker.Stop()
-
-		for range ticker.C {
-			m.CleanupCompletedJobs()
-		}
-	}()
-}
-
-// Shutdown gracefully shuts down the job manager
+// Shutdown stops all jobs at the same time. No job can be created afterwards.
 func (m *Manager) Shutdown() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	jobs := m.jobs
+	m.jobs, m.closed = make(map[string]*Job), true
+	m.mu.Unlock()
 
-	var errors []string
-
-	// Stop all jobs
-	for name, job := range m.jobs {
-		if err := job.Stop(); err != nil {
-			errors = append(errors, fmt.Sprintf("failed to stop job %s: %v", name, err))
-		}
-		if err := job.Cleanup(); err != nil {
-			errors = append(errors, fmt.Sprintf("failed to cleanup job %s: %v", name, err))
-		}
+	var (
+		stopping sync.WaitGroup
+		mu       sync.Mutex
+		errs     []error
+	)
+	for name, j := range jobs {
+		stopping.Go(func() {
+			if err := j.Stop(); err != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				errs = append(errs, fmt.Errorf("stop job %q: %w", name, err))
+			}
+		})
 	}
-
-	// Clear maps
-	m.jobs = make(map[string]*Job)
-
-	if len(errors) > 0 {
-		return fmt.Errorf("shutdown errors: %s", strings.Join(errors, "; "))
-	}
-
-	slog.Info("Job manager shutdown completed")
-	return nil
-}
-
-// GetJobStatus returns status for all jobs
-func (m *Manager) GetJobStatus() map[string]JobStatus {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	status := make(map[string]JobStatus)
-	for name, job := range m.jobs {
-		status[name] = job.GetStatus()
-	}
-	return status
-}
-
-// matchesPattern checks if a name matches a simple pattern
-func matchesPattern(name, pattern string) bool {
-	if pattern == "*" {
-		return true
-	}
-	if strings.Contains(pattern, "*") {
-		// Simple wildcard matching
-		if strings.HasSuffix(pattern, "*") {
-			prefix := strings.TrimSuffix(pattern, "*")
-			return strings.HasPrefix(name, prefix)
-		}
-		if strings.HasPrefix(pattern, "*") {
-			suffix := strings.TrimPrefix(pattern, "*")
-			return strings.HasSuffix(name, suffix)
-		}
-	}
-	return name == pattern
+	stopping.Wait()
+	return errors.Join(errs...)
 }

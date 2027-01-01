@@ -19,6 +19,7 @@ const defaultRestartInterval = 3 * time.Second
 var (
 	errRemoved = errors.New("process is no longer managed")
 	errStopped = errors.New("process was stopped while it was starting")
+	errEnded   = errors.New("process was stopped before it was finished")
 )
 
 // phase is what the supervisor itself is doing. It is not the state of the
@@ -55,6 +56,7 @@ type Supervisor struct {
 	// The fields below belong to the loop.
 	task          task
 	starts, stops []chan error  // commands waiting for an answer
+	waits         []chan error  // callers of Wait
 	grace         time.Duration // shortest grace of the waiting stops
 	killing       bool          // current.Stop was called
 	settled       bool          // the end of current was dealt with
@@ -119,6 +121,13 @@ func (s *Supervisor) Start(spec process.Spec) error {
 			s.starts = append(s.starts, reply)
 		}
 	})
+}
+
+// Wait returns once the process has ended and is not going to be started again,
+// including its post_stop hooks. It returns nil if the process finished
+// successfully, and an error if it failed or was stopped.
+func (s *Supervisor) Wait() error {
+	return s.call(func(reply chan error) { s.waits = append(s.waits, reply) })
 }
 
 // Stop ends the process and its children, by force after wait. On an error the
@@ -319,6 +328,7 @@ func (s *Supervisor) loop() {
 			if s.leaving || s.removing && !s.want && s.ended() {
 				s.files.close()
 				answer(&s.stops, nil)
+				answer(&s.waits, s.result())
 				return
 			}
 			if !s.settled {
@@ -368,6 +378,7 @@ func (s *Supervisor) decide() time.Time {
 			}
 		case !s.removing: // otherwise the loop answers when it ends
 			answer(&s.stops, nil)
+			answer(&s.waits, s.result())
 		}
 		return never
 	}
@@ -377,6 +388,7 @@ func (s *Supervisor) decide() time.Time {
 	}
 	if len(s.starts) == 0 {
 		if !s.spec.AutoRestart {
+			answer(&s.waits, s.result())
 			return never
 		}
 		interval := s.spec.RestartInterval
@@ -509,13 +521,24 @@ func (s *Supervisor) beginStop() {
 	})
 }
 
-// settle deals with the end of an execution, once for each.
+// result says how the latest execution ended. There is none when nothing ran,
+// or when a detached process is left running.
+func (s *Supervisor) result() error {
+	if s.current == nil || s.killing || !s.ended() {
+		return errEnded
+	}
+	return s.current.Exit().Err
+}
+
+// settle deals with the end of an execution, once for each. The post_stop hooks
+// run when the process stops for good: it was asked to, or nothing restarts it.
 func (s *Supervisor) settle() {
 	i, spec, asked, announced := s.current, s.spec, s.killing, s.announced
+	final := asked || announced && !spec.AutoRestart
 	s.settled = true
 	s.files.release()
 	process.RemovePIDFile(spec.PIDFile)
-	if asked {
+	if final {
 		s.update(func() { s.phase = stopping })
 	}
 
@@ -523,7 +546,7 @@ func (s *Supervisor) settle() {
 		if announced {
 			s.recordStop(spec, i, asked)
 		}
-		if !asked {
+		if !final {
 			return nil
 		}
 		return s.runHooks(ctx, spec, process.PhasePostStop)

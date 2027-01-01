@@ -21,13 +21,16 @@ import (
 // shutdownWait is how long processes may clean up when nobody says otherwise.
 const shutdownWait = 3 * time.Second
 
+// runWait is the same for a process that Run has to stop.
+const runWait = 5 * time.Second
+
 // Manager is the public face of process control. It picks the processes a call is
 // about from the registry and passes the call on to their supervisors.
 type Manager struct {
 	registry *registry
 
 	// Manager-level state (protected by mu)
-	mu        sync.RWMutex
+	mu     sync.RWMutex
 	groups map[string]InstanceGroup
 
 	// Shared resources
@@ -147,6 +150,45 @@ func (m *Manager) RegisterN(spec process.Spec) error {
 		return errors.Join(err, m.remove(added, shutdownWait))
 	}
 	return nil
+}
+
+// Run runs spec once and returns when nothing of it is left: the process has
+// ended and is not registered any more. It returns nil if the process finished
+// successfully. When ctx is canceled the process is stopped.
+//
+// If it does not even end by force, Run returns instance.ErrStillRunning and the
+// process stays registered.
+func (m *Manager) Run(ctx context.Context, spec process.Spec) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	spec.Instances, spec.AutoRestart = 1, false
+	if err := spec.Validate(); err != nil {
+		return err
+	}
+	_, added, err := m.registry.add(spec)
+	if err != nil {
+		return err
+	}
+	p := added[0]
+	ended := make(chan error, 1)
+	go func() {
+		err := p.Supervisor.Start(spec)
+		if err == nil {
+			err = p.Wait()
+		}
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		ended <- err
+	case <-ctx.Done():
+	}
+	// This ends the supervisor, so a start that comes later is refused.
+	if err := m.remove(added, runWait); err != nil {
+		return err
+	}
+	return <-ended
 }
 
 // Start starts an already registered process without creating a new one
