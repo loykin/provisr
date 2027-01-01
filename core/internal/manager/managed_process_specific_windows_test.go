@@ -26,13 +26,11 @@ func TestDetectAliveFalsePositiveInManager_Windows(t *testing.T) {
 
 	envMerger := func(spec process.Spec) []string { return spec.Env }
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 	defer func() { _ = mp.Stop(5 * time.Second) }()
 
 	// Start the process
-	startCmd := command{action: ActionStart, spec: spec, reply: make(chan error, 1)}
-	mp.cmdChan <- startCmd
-	err := <-startCmd.reply
+	err := mp.Start(spec)
 	if err != nil {
 		t.Fatalf("Failed to start process: %v", err)
 	}
@@ -81,13 +79,11 @@ func TestManagedProcessNoAutoRestart_Windows(t *testing.T) {
 
 	envMerger := func(spec process.Spec) []string { return spec.Env }
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 	defer func() { _ = mp.Stop(2 * time.Second) }()
 
 	// Start the process
-	startCmd := command{action: ActionStart, spec: spec, reply: make(chan error, 1)}
-	mp.cmdChan <- startCmd
-	err := <-startCmd.reply
+	err := mp.Start(spec)
 	if err != nil {
 		t.Fatalf("Failed to start process: %v", err)
 	}

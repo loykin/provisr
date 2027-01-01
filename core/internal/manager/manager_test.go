@@ -1147,8 +1147,8 @@ func TestStateBasedCommandValidation(t *testing.T) {
 		Command: "sleep 0.5",
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	t.Run("StartAlreadyRunning", func(t *testing.T) {
 		// Start the process
@@ -1182,8 +1182,8 @@ func TestStateBasedCommandValidation(t *testing.T) {
 			StartDuration: 200 * time.Millisecond,  // Process must stay up for this duration
 		}
 
-		slowMp := NewManagedProcess(slowSpec, mockEnvMerger)
-		defer func() { _ = slowMp.Shutdown() }()
+		slowMp := NewSupervisor(slowSpec, mockEnvMerger)
+		defer func() { _ = slowMp.Remove(shutdownWait) }()
 
 		// Start the process (don't wait for completion)
 		go func() { _ = slowMp.Start(slowSpec) }()
@@ -1240,8 +1240,8 @@ func TestStateBasedCommandValidation(t *testing.T) {
 			Command: "sleep 5",
 		}
 
-		longMp := NewManagedProcess(longSpec, mockEnvMerger)
-		defer func() { _ = longMp.Shutdown() }()
+		longMp := NewSupervisor(longSpec, mockEnvMerger)
+		defer func() { _ = longMp.Remove(shutdownWait) }()
 
 		// Start the process
 		if err := longMp.Start(longSpec); err != nil {
@@ -1266,31 +1266,6 @@ func TestStateBasedCommandValidation(t *testing.T) {
 	})
 }
 
-// Test expected shutdown error handling
-func TestExpectedShutdownErrors(t *testing.T) {
-	tests := []struct {
-		errorString string
-		expected    bool
-	}{
-		{"signal: terminated", true},
-		{"signal: killed", true},
-		{"signal: interrupt", true},
-		{"some other error", false},
-		{"", false},
-	}
-
-	for _, test := range tests {
-		var err error
-		if test.errorString != "" {
-			err = &mockError{msg: test.errorString}
-		}
-
-		result := isExpectedShutdownError(err)
-		if result != test.expected {
-			t.Errorf("For error '%s', expected %v, got %v", test.errorString, test.expected, result)
-		}
-	}
-}
 
 // Test that ApplyConfig recovers a running process from its PID file without starting a duplicate
 func TestApplyConfig_RecoversFromPIDFile(t *testing.T) {
@@ -1457,10 +1432,3 @@ func TestApplyConfig_CleansRemoved(t *testing.T) {
 }
 
 // Mock error type for testing
-type mockError struct {
-	msg string
-}
-
-func (e *mockError) Error() string {
-	return e.msg
-}

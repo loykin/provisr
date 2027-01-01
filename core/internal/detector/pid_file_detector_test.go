@@ -1,103 +1,37 @@
 package detector
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
-	"strings"
 	"testing"
-	"time"
+
+	"github.com/shirou/gopsutil/v4/process"
 )
 
-// startSleep starts a short-lived sleep process and returns *exec.Cmd already started
-func startSleep(dur string) (*exec.Cmd, error) {
-	if runtime.GOOS == "windows" {
-		return nil, fmt.Errorf("unsupported on windows")
-	}
-	// #nosec G204
-	cmd := exec.Command("/bin/sh", "-c", "sleep "+dur)
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	return cmd, nil
-}
-
-// Test that PIDFileDetector validates meta start time correctly when it matches the real process
-func TestPIDFileDetector_WithMetaMatches(t *testing.T) {
-	requireUnix(t)
-	cmd, err := startSleep("2")
+// The test process itself is the one to detect.
+func TestPIDFileDetector_ComparesStartTime(t *testing.T) {
+	pid := os.Getpid()
+	created, err := (&process.Process{Pid: int32(pid)}).CreateTime()
 	if err != nil {
-		t.Fatalf("start sleep: %v", err)
+		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill() }()
-
-	pid := cmd.Process.Pid
-	// Allow the process to appear in proc table
-	time.Sleep(20 * time.Millisecond)
-	start := getProcStartUnix(pid)
-	if start == 0 {
-		// Best-effort: if start time not available on platform, skip
-		t.Skip("process start time unavailable on this platform")
+	for _, tt := range []struct {
+		start int64
+		want  bool
+	}{{created / 1000, true}, {created/1000 + 12345, false}} {
+		path := filepath.Join(t.TempDir(), "demo.pid")
+		content := fmt.Sprintf("%d\n{}\n{\"start_unix\":%d}", pid, tt.start)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		alive, err := PIDFileDetector{PIDFile: path}.Alive()
+		if err != nil || alive != tt.want {
+			t.Errorf("start time %d: alive = %v, %v; want %v", tt.start, alive, err, tt.want)
+		}
 	}
-
-	dir := t.TempDir()
-	pidfile := filepath.Join(dir, "demo.pid")
-
-	// Write pidfile with meta on third line (first line PID, second can be empty or spec)
-	meta := pidMeta{StartUnix: start}
-	mb, _ := json.Marshal(meta)
-	content := strings.Join([]string{strconv.Itoa(pid), "{}", string(mb)}, "\n")
-	if err := os.WriteFile(pidfile, []byte(content), 0o600); err != nil {
-		t.Fatalf("write pidfile: %v", err)
-	}
-
-	d := PIDFileDetector{PIDFile: pidfile}
-	alive, err := d.Alive()
-	if err != nil {
-		t.Fatalf("Alive error: %v", err)
-	}
-	if !alive {
-		t.Fatalf("expected alive with matching meta, got false")
-	}
-}
-
-// Test that when meta mismatches actual start time, detector returns false even if PID exists
-func TestPIDFileDetector_WithMetaMismatch(t *testing.T) {
-	requireUnix(t)
-	cmd, err := startSleep("2")
-	if err != nil {
-		t.Fatalf("start sleep: %v", err)
-	}
-	defer func() { _ = cmd.Process.Kill() }()
-
-	pid := cmd.Process.Pid
-	time.Sleep(20 * time.Millisecond)
-	start := getProcStartUnix(pid)
-	if start == 0 {
-		t.Skip("process start time unavailable on this platform")
-	}
-
-	dir := t.TempDir()
-	pidfile := filepath.Join(dir, "demo.pid")
-	// Intentionally wrong start time
-	meta := pidMeta{StartUnix: start + 12345}
-	mb, _ := json.Marshal(meta)
-	content := strings.Join([]string{strconv.Itoa(pid), "{}", string(mb)}, "\n")
-	if err := os.WriteFile(pidfile, []byte(content), 0o600); err != nil {
-		t.Fatalf("write pidfile: %v", err)
-	}
-
-	d := PIDFileDetector{PIDFile: pidfile}
-	alive, err := d.Alive()
-	if err != nil {
-		t.Fatalf("Alive error: %v", err)
-	}
-	if alive {
-		t.Fatalf("expected not alive with mismatched meta, got true")
+	if alive, err := (PIDDetector{PID: pid}).Alive(); err != nil || !alive {
+		t.Errorf("PIDDetector: %v, %v", alive, err)
 	}
 }
 

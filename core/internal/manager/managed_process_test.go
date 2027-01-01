@@ -21,13 +21,13 @@ func TestNewManagedProcess(t *testing.T) {
 		Command: "echo hello",
 	}
 
-	mp := NewManagedProcess(
+	mp := NewSupervisor(
 		spec,
 		mockEnvMerger,
 	)
 
 	if mp == nil {
-		t.Fatal("NewManagedProcess returned nil")
+		t.Fatal("NewSupervisor returned nil")
 	}
 
 	status := mp.Status()
@@ -46,7 +46,7 @@ func TestManagedProcessStatus(t *testing.T) {
 		Command: "echo hello",
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
+	mp := NewSupervisor(spec, mockEnvMerger)
 
 	// Test initial status
 	status := mp.Status()
@@ -69,8 +69,8 @@ func TestManagedProcessStartStop(t *testing.T) {
 		Command: "sleep 0.1",
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 	// Test start
 	err := mp.Start(spec)
 	if err != nil {
@@ -94,26 +94,6 @@ func TestManagedProcessStartStop(t *testing.T) {
 	}
 }
 
-func TestManagedProcessUpdateSpec(t *testing.T) {
-	spec := process.Spec{
-		Name:    "update-test",
-		Command: "echo original",
-	}
-
-	mp := NewManagedProcess(spec, mockEnvMerger)
-
-	// Test updating spec
-	newSpec := process.Spec{
-		Name:    "update-test",
-		Command: "echo updated",
-		Env:     []string{"UPDATED=true"},
-	}
-
-	_ = mp.UpdateSpec(newSpec)
-
-	// We can't directly test the internal spec update,
-	// but we can verify the method doesn't panic
-}
 
 func TestManagedProcessStateMachine(t *testing.T) {
 	spec := process.Spec{
@@ -121,8 +101,8 @@ func TestManagedProcessStateMachine(t *testing.T) {
 		Command: "sleep 0.05",
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	// Initial state should be Stopped
 	status := mp.Status()
@@ -153,8 +133,8 @@ func TestManagedProcessConcurrentOperations(t *testing.T) {
 		Command: "sleep 0.1",
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	// Start multiple goroutines to test concurrent access
 	done := make(chan bool, 3)
@@ -178,14 +158,10 @@ func TestManagedProcessConcurrentOperations(t *testing.T) {
 		done <- true
 	}()
 
-	// Goroutine 3: Update Spec
+	// Goroutine 3: Stop
 	go func() {
 		time.Sleep(20 * time.Millisecond)
-		newSpec := process.Spec{
-			Name:    "concurrent-test",
-			Command: "sleep 0.05",
-		}
-		_ = mp.UpdateSpec(newSpec)
+		_ = mp.Stop(time.Second)
 		done <- true
 	}()
 
@@ -201,7 +177,7 @@ func TestManagedProcessShutdown(t *testing.T) {
 		Command: "sleep 10",
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
+	mp := NewSupervisor(spec, mockEnvMerger)
 
 	// Start process
 	err := mp.Start(spec)
@@ -210,7 +186,7 @@ func TestManagedProcessShutdown(t *testing.T) {
 	}
 
 	// Test shutdown
-	err = mp.Shutdown()
+	err = mp.Remove(shutdownWait)
 	if err != nil {
 		t.Errorf("Shutdown failed: %v", err)
 	}
@@ -228,8 +204,8 @@ func TestManagedProcessQuickCommands(t *testing.T) {
 		Command: "true", // Very quick command
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	// Test starting a quick command
 	err := mp.Start(spec)
@@ -251,8 +227,8 @@ func TestManagedProcessMultipleStarts(t *testing.T) {
 		Command: "sleep 0.05",
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	// First start
 	err := mp.Start(spec)
@@ -275,7 +251,7 @@ func TestManagedProcessStopNonRunning(t *testing.T) {
 		Command: "echo hello",
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
+	mp := NewSupervisor(spec, mockEnvMerger)
 
 	// Try to stop a process that was never started - should be no-op, not error
 	err := mp.Stop(1 * time.Second)
@@ -284,42 +260,6 @@ func TestManagedProcessStopNonRunning(t *testing.T) {
 	}
 }
 
-func TestManagedProcessStateConstants(t *testing.T) {
-	// Test that state constants are defined
-	states := []processState{
-		StateStopped,
-		StateStarting,
-		StateRunning,
-		StateStopping,
-	}
-
-	// Verify they have different values
-	stateSet := make(map[processState]bool)
-	for _, state := range states {
-		if stateSet[state] {
-			t.Errorf("Duplicate state value: %v", state)
-		}
-		stateSet[state] = true
-	}
-
-	if len(stateSet) != 4 {
-		t.Errorf("Expected 4 unique states, got %d", len(stateSet))
-	}
-
-	// Test String() method
-	expectedStrings := map[processState]string{
-		StateStopped:  "stopped",
-		StateStarting: "starting",
-		StateRunning:  "running",
-		StateStopping: "stopping",
-	}
-
-	for state, expected := range expectedStrings {
-		if state.String() != expected {
-			t.Errorf("State %v: expected string '%s', got '%s'", state, expected, state.String())
-		}
-	}
-}
 
 // TestDetectAliveFalsePositiveInManager tests for false positives in the manager context
 func TestDetectAliveFalsePositiveInManager(t *testing.T) {
@@ -339,13 +279,11 @@ func TestDetectAliveFalsePositiveInManager(t *testing.T) {
 
 	envMerger := func(spec process.Spec) []string { return spec.Env }
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 	defer func() { _ = mp.Stop(5 * time.Second) }()
 
 	// Start the process
-	startCmd := command{action: ActionStart, spec: spec, reply: make(chan error, 1)}
-	mp.cmdChan <- startCmd
-	err := <-startCmd.reply
+	err := mp.Start(spec)
 	if err != nil {
 		t.Fatalf("Failed to start process: %v", err)
 	}
@@ -369,22 +307,8 @@ func TestDetectAliveFalsePositiveInManager(t *testing.T) {
 	// Wait for process to die
 	time.Sleep(5 * time.Second)
 
-	// Test DetectAlive multiple times to ensure consistency
-	mp.mu.RLock()
-	proc := mp.proc
-	mp.mu.RUnlock()
-
-	if proc != nil {
-		for i := 0; i < 5; i++ {
-			alive, source := proc.DetectAlive()
-			t.Logf("DetectAlive attempt %d: alive=%v, source=%s", i+1, alive, source)
-
-			if alive {
-				t.Errorf("FALSE POSITIVE DETECTED on attempt %d: PID %d is dead but DetectAlive returned alive=true, source=%s", i+1, pid, source)
-			}
-
-			time.Sleep(100 * time.Millisecond)
-		}
+	if status := mp.Status(); status.Running {
+		t.Errorf("PID %d is dead but reported as running: %+v", pid, status)
 	}
 }
 
@@ -406,13 +330,11 @@ func TestManagedProcessNoAutoRestart(t *testing.T) {
 
 	envMerger := func(spec process.Spec) []string { return spec.Env }
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 	defer func() { _ = mp.Stop(2 * time.Second) }()
 
 	// Start the process
-	startCmd := command{action: ActionStart, spec: spec, reply: make(chan error, 1)}
-	mp.cmdChan <- startCmd
-	err := <-startCmd.reply
+	err := mp.Start(spec)
 	if err != nil {
 		t.Fatalf("Failed to start process: %v", err)
 	}
@@ -466,8 +388,8 @@ func TestStopSIGTERMIgnoredFallsBackToSIGKILL(t *testing.T) {
 		Name:    "sigterm-ignore-manager",
 		Command: "trap '' TERM; sleep 30",
 	}
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	if err := mp.Start(spec); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -499,8 +421,8 @@ func TestRapidStopStartNoStateCorruption(t *testing.T) {
 	}
 
 	spec := process.Spec{Name: "rapid-manager", Command: "sleep 30"}
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	for i := 0; i < 3; i++ {
 		if err := mp.Start(spec); err != nil {
@@ -524,7 +446,7 @@ func TestRapidStopStartNoStateCorruption(t *testing.T) {
 	}
 }
 
-func waitUntilState(t *testing.T, mp *ManagedProcess, want string, timeout time.Duration) bool {
+func waitUntilState(t *testing.T, mp *Supervisor, want string, timeout time.Duration) bool {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -536,11 +458,6 @@ func waitUntilState(t *testing.T, mp *ManagedProcess, want string, timeout time.
 	return false
 }
 
-// TestSetStartedResetsstopRequested verifies that SetStarted() clears the stopRequested
-// flag on each new start, so that auto-restart and failed labelling work correctly after
-// a normal stop/start cycle.
-// Note: the Stop-failure-while-alive branch (SetStopRequested(false) in doStop) requires
-// signal injection to test and is not covered here.
 // TestStopZeroWaitSIGTERMIgnoredFallsBackToSIGKILL verifies that Stop(0) escalates to
 // SIGKILL when the process ignores SIGTERM and ultimately records StateStopped.
 func TestStopZeroWaitSIGTERMIgnoredFallsBackToSIGKILL(t *testing.T) {
@@ -552,8 +469,8 @@ func TestStopZeroWaitSIGTERMIgnoredFallsBackToSIGKILL(t *testing.T) {
 		Name:    "stop-zero-sigterm-ignore",
 		Command: "trap '' TERM; sleep 30",
 	}
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	if err := mp.Start(spec); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -575,46 +492,6 @@ func TestStopZeroWaitSIGTERMIgnoredFallsBackToSIGKILL(t *testing.T) {
 	}
 }
 
-func TestSetStartedResetsStopRequested(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("signal handling not applicable on Windows")
-	}
-
-	spec := process.Spec{
-		Name:    "stop-req-reset",
-		Command: "sleep 30",
-	}
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
-
-	if err := mp.Start(spec); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	if ok := waitUntilState(t, mp, "running", 5*time.Second); !ok {
-		t.Fatal("process did not reach running state")
-	}
-
-	if err := mp.Stop(3 * time.Second); err != nil {
-		t.Fatalf("Stop: %v", err)
-	}
-
-	// stopRequested is true after stop — expected
-	if !mp.proc.StopRequested() {
-		t.Error("stopRequested should be true after stop")
-	}
-
-	// Second start: SetStarted resets stopRequested to false
-	if err := mp.Start(spec); err != nil {
-		t.Fatalf("second Start: %v", err)
-	}
-	if ok := waitUntilState(t, mp, "running", 5*time.Second); !ok {
-		t.Fatal("process did not restart")
-	}
-
-	if mp.proc.StopRequested() {
-		t.Error("stopRequested should be false after new start — auto-restart and failed labelling would be broken")
-	}
-}
 
 // --- Manager.Recover tests ---
 

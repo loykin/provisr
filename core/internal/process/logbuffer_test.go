@@ -7,13 +7,13 @@ import (
 )
 
 func TestLogRingBuffer_SinceAndEviction(t *testing.T) {
-	b := newLogRingBuffer(3)
+	b := NewLogBuffer(3)
 	for _, line := range []string{"a", "b", "c", "d", "e"} {
 		b.append("stdout", line)
 	}
 
 	// capacity 3: only the last 3 lines (c, d, e) should remain.
-	all, next := b.since(0, 0)
+	all, next := b.Since(0, 0)
 	if len(all) != 3 {
 		t.Fatalf("expected 3 buffered lines after eviction, got %d", len(all))
 	}
@@ -27,24 +27,24 @@ func TestLogRingBuffer_SinceAndEviction(t *testing.T) {
 
 	// since an offset older than everything buffered still returns
 	// everything currently available, not an error.
-	fromZero, _ := b.since(0, 0)
+	fromZero, _ := b.Since(0, 0)
 	if len(fromZero) != 3 {
 		t.Fatalf("expected 3 lines when since=0 after eviction, got %d", len(fromZero))
 	}
 
 	// since the last seen offset returns only newer lines.
-	newer, _ := b.since(all[len(all)-1].Offset+1, 0)
+	newer, _ := b.Since(all[len(all)-1].Offset+1, 0)
 	if len(newer) != 0 {
 		t.Fatalf("expected 0 new lines, got %d", len(newer))
 	}
 }
 
 func TestLogRingBuffer_LimitCaps(t *testing.T) {
-	b := newLogRingBuffer(10)
+	b := NewLogBuffer(10)
 	for i := 0; i < 5; i++ {
 		b.append("stdout", "line")
 	}
-	lines, _ := b.since(0, 2)
+	lines, _ := b.Since(0, 2)
 	if len(lines) != 2 {
 		t.Fatalf("expected limit to cap results at 2, got %d", len(lines))
 	}
@@ -56,12 +56,12 @@ func TestLogRingBuffer_LimitCaps(t *testing.T) {
 // otherwise a second poll with since=next would silently skip every line
 // between the two, forever.
 func TestLogRingBuffer_TruncatedNextResumesAfterLastReturnedLine(t *testing.T) {
-	b := newLogRingBuffer(100)
+	b := NewLogBuffer(100)
 	for i := 0; i < 10; i++ {
 		b.append("stdout", "line")
 	}
 
-	first, next := b.since(0, 3)
+	first, next := b.Since(0, 3)
 	if len(first) != 3 {
 		t.Fatalf("expected 3 lines, got %d", len(first))
 	}
@@ -69,7 +69,7 @@ func TestLogRingBuffer_TruncatedNextResumesAfterLastReturnedLine(t *testing.T) {
 		t.Fatalf("expected next=3 (right after offset 2), got %d", next)
 	}
 
-	second, next2 := b.since(next, 3)
+	second, next2 := b.Since(next, 3)
 	if len(second) != 3 || second[0].Offset != 3 {
 		t.Fatalf("expected next poll to resume at offset 3, got %+v", second)
 	}
@@ -79,9 +79,9 @@ func TestLogRingBuffer_TruncatedNextResumesAfterLastReturnedLine(t *testing.T) {
 }
 
 func TestLineTeeWriter_SplitsLinesAndPassesThrough(t *testing.T) {
-	buf := newLogRingBuffer(10)
+	buf := NewLogBuffer(10)
 	var passed bytes.Buffer
-	w := newLineTeeWriter(buf, "stdout", &passed)
+	w := NewLineTeeWriter(buf, "stdout", &passed)
 
 	// A single Write call spanning multiple lines, plus a partial line
 	// held over to the next Write call.
@@ -89,7 +89,7 @@ func TestLineTeeWriter_SplitsLinesAndPassesThrough(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Write() error: %v", err)
 	}
-	lines, _ := buf.since(0, 0)
+	lines, _ := buf.Since(0, 0)
 	if len(lines) != 2 {
 		t.Fatalf("expected 2 complete lines buffered, got %d: %+v", len(lines), lines)
 	}
@@ -100,7 +100,7 @@ func TestLineTeeWriter_SplitsLinesAndPassesThrough(t *testing.T) {
 	if _, err := w.Write([]byte(" line\n")); err != nil {
 		t.Fatalf("Write() error: %v", err)
 	}
-	lines, _ = buf.since(0, 0)
+	lines, _ = buf.Since(0, 0)
 	if len(lines) != 3 || lines[2].Text != "partial line" {
 		t.Fatalf("expected partial line to be completed across writes, got %+v", lines)
 	}
@@ -111,12 +111,12 @@ func TestLineTeeWriter_SplitsLinesAndPassesThrough(t *testing.T) {
 }
 
 func TestLineTeeWriter_NilPassThroughIsSafe(t *testing.T) {
-	buf := newLogRingBuffer(10)
-	w := newLineTeeWriter(buf, "stderr", nil)
+	buf := NewLogBuffer(10)
+	w := NewLineTeeWriter(buf, "stderr", nil)
 	if _, err := w.Write([]byte("oops\n")); err != nil {
 		t.Fatalf("Write() with nil passTo should not error: %v", err)
 	}
-	lines, _ := buf.since(0, 0)
+	lines, _ := buf.Since(0, 0)
 	if len(lines) != 1 || lines[0].Stream != "stderr" {
 		t.Fatalf("unexpected buffered lines: %+v", lines)
 	}

@@ -63,7 +63,8 @@ func DefaultLogConfig() LogConfig { return logger.DefaultConfig() }
 // --- Detector types ---
 
 // Detector is the interface for custom process readiness / liveness checks.
-// Implement it and assign to Spec.Detectors to override default detection.
+// Recover asks Spec.Detectors whether a process runs that it has no PID file
+// for. They do not decide about processes that provisr started itself.
 type Detector = detector.Detector
 type CommandDetector = detector.CommandDetector
 type PIDFileDetector = detector.PIDFileDetector
@@ -164,7 +165,8 @@ func (m *Manager) InstanceGroupStop(groupName string, wait time.Duration) error 
 }
 func (m *Manager) Count(base string) (int, error) { return m.inner.Count(base) }
 
-// Shutdown gracefully stops all managed processes and releases resources.
+// Shutdown gracefully stops all managed processes, except those with
+// Spec.Detached, and releases resources.
 // Call this when the embedding application is shutting down (e.g. on SIGTERM).
 func (m *Manager) Shutdown() error { return m.inner.Shutdown() }
 

@@ -337,6 +337,29 @@ dependencies first and only continues after each dependency reports running.
 References may use an exact process name or the base name of a multi-instance
 process. Dependency cycles and missing processes are rejected.
 
+### Stopping and Restarting
+
+A process is stopped together with the children it started. They are asked to
+terminate, have until the end of the wait time to clean up, and are then killed.
+If a process ends on its own, its remaining children get five seconds.
+
+| Setting            | Meaning                                                                 |
+|--------------------|-------------------------------------------------------------------------|
+| `auto_restart`     | Start the process again whenever it ends without being stopped          |
+| `restart_interval` | Time between automatic restarts (default `3s`); the first is immediate  |
+| `start_duration`   | How long the process must stay up for the start to count as successful  |
+| `retry_count`      | With `auto_restart`: give up after this many failed starts in a row (`0`: never). A crash after a successful start does not count |
+| `retry_interval`   | Time between those retries (default: `restart_interval`)                |
+| `detached`         | Keep the process running when `provisr serve` ends                      |
+
+When `provisr serve` is terminated it stops every process except detached ones.
+Those, and processes left behind by a crash of provisr, are found again through
+their PID file at the next start. The exit code of such a process is unknown,
+and on Windows its children are not stopped with it.
+
+A child that moves to another process group or session (Unix), or that breaks
+away from its job object (Windows), is out of reach of provisr.
+
 ### CronJob Example
 
 ```toml
@@ -553,6 +576,10 @@ double quotes, for example `sh -c "echo ready && ./notify.sh"`.
 
 A hook receives the full environment of its process, including global variables,
 overridden by its own `env`.
+
+Processes that a hook leaves in the background end with the hook. Register a
+long-running program as a process of its own instead. An async hook may run
+until its `timeout`.
 
 ### Process Lifecycle Hooks
 
@@ -906,7 +933,7 @@ See the `examples/` directory for complete implementations.
 
 ## File Locations
 
-- **PID files**: Written to track running processes. Defaults to `<pid_dir>/<name>.pid`
+- **PID files**: Written while a process runs and removed when it ends. Defaults to `<pid_dir>/<name>.pid`
 - **Logs**: Written to `<log.dir>/<name>.stdout.log` and `<log.dir>/<name>.stderr.log`
 - **Config**: Main config typically `config/config.toml`, programs directory for individual process files
 

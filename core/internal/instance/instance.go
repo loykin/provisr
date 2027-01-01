@@ -1,7 +1,7 @@
 // Package instance represents one execution of a program, from start to end.
 //
-// An Instance is either running or ended, and it is the only place where that
-// is decided. Other packages receive the end through Done and read its result;
+// An Instance is the only place where it is decided whether a process runs.
+// Other packages receive its end through Exited and Done and read its result;
 // they never probe a process or keep their own copy of its state.
 //
 // The end of the program itself is certain. Its children are ended through the
@@ -60,8 +60,9 @@ type Instance struct {
 	proc      osProcess
 	output    *output
 	stop      chan time.Duration
+	exited    chan struct{}
 	done      chan struct{}
-	exit      Exit // written once, before done is closed
+	exit      Exit // written once, before exited is closed
 }
 
 // Launch starts cmd. It owns cmd from then on.
@@ -92,8 +93,7 @@ func Adopt(pid int, startUnix int64) (*Instance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("adopt process %d: %w", pid, err)
 	}
-	// Linux derives the start from the boot time, which may move by a second.
-	if diff := info.startedAt.Unix() - startUnix; info.ended || diff < -1 || diff > 1 {
+	if info.ended || !info.startedIn(startUnix) {
 		return nil, fmt.Errorf("adopt process %d: %w", pid, ErrNotRunning)
 	}
 	proc, err := adopt(pid, info)
@@ -103,6 +103,19 @@ func Adopt(pid int, startUnix int64) (*Instance, error) {
 	return newInstance(pid, info.startedAt, proc, &output{}), nil
 }
 
+// Alive looks once at a process that provisr does not manage, for detectors. A
+// startUnix of 0 accepts any process with that PID.
+func Alive(pid int, startUnix int64) (bool, error) {
+	info, err := inspect(pid)
+	if errors.Is(err, ErrNotRunning) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !info.ended && (startUnix == 0 || info.startedIn(startUnix)), nil
+}
+
 func newInstance(pid int, startedAt time.Time, proc osProcess, out *output) *Instance {
 	i := &Instance{
 		pid:       pid,
@@ -110,6 +123,7 @@ func newInstance(pid int, startedAt time.Time, proc osProcess, out *output) *Ins
 		proc:      proc,
 		output:    out,
 		stop:      make(chan time.Duration),
+		exited:    make(chan struct{}),
 		done:      make(chan struct{}),
 	}
 	go i.run()
@@ -122,13 +136,17 @@ func (i *Instance) PID() int { return i.pid }
 // StartedAt returns when the process started, as the OS records it.
 func (i *Instance) StartedAt() time.Time { return i.startedAt }
 
+// Exited is closed once the process itself has ended. Its children may still be
+// cleaning up.
+func (i *Instance) Exited() <-chan struct{} { return i.exited }
+
 // Done is closed once the process has ended, its group was cleaned up and its
 // output was delivered.
 func (i *Instance) Done() <-chan struct{} { return i.done }
 
-// Exit returns the result. It blocks until Done is closed.
+// Exit returns the result. It blocks until Exited is closed.
 func (i *Instance) Exit() Exit {
-	<-i.done
+	<-i.exited
 	return i.exit
 }
 
@@ -185,6 +203,7 @@ func (i *Instance) run() {
 		select {
 		case i.exit = <-exited:
 			ended = true
+			close(i.exited)
 			// An empty group must not be signaled: its number may be reused.
 			if i.proc.groupEmpty() {
 				i.finish()

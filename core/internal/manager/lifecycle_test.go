@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,16 +39,16 @@ func TestManagedProcess_ExecuteLifecycleHooks(t *testing.T) {
 		},
 	}
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 
 	// Test pre-start hooks
-	err := mp.executeLifecycleHooks(spec, process.PhasePreStart)
+	err := mp.runHooks(context.Background(), spec, process.PhasePreStart)
 	if err != nil {
 		t.Errorf("executeLifecycleHooks(PreStart) failed: %v", err)
 	}
 
 	// Test post-start hooks
-	err = mp.executeLifecycleHooks(spec, process.PhasePostStart)
+	err = mp.runHooks(context.Background(), spec, process.PhasePostStart)
 	if err != nil {
 		t.Errorf("executeLifecycleHooks(PostStart) failed: %v", err)
 	}
@@ -57,12 +58,12 @@ func TestManagedProcess_ExecuteLifecycleHooks(t *testing.T) {
 		Name:    "empty-process",
 		Command: "echo test",
 	}
-	err = mp.executeLifecycleHooks(emptySpec, process.PhasePreStart)
+	err = mp.runHooks(context.Background(), emptySpec, process.PhasePreStart)
 	if err != nil {
 		t.Errorf("executeLifecycleHooks with no hooks failed: %v", err)
 	}
 
-	_ = mp.Shutdown()
+	_ = mp.Remove(shutdownWait)
 }
 
 func TestManagedProcess_ExecuteHookFailureModes(t *testing.T) {
@@ -114,8 +115,8 @@ func TestManagedProcess_ExecuteHookFailureModes(t *testing.T) {
 				},
 			}
 
-			mp := NewManagedProcess(spec, envMerger)
-			err := mp.executeLifecycleHooks(spec, process.PhasePreStart)
+			mp := NewSupervisor(spec, envMerger)
+			err := mp.runHooks(context.Background(), spec, process.PhasePreStart)
 
 			if tt.expectError && err == nil {
 				t.Errorf("Expected error but got none")
@@ -124,7 +125,7 @@ func TestManagedProcess_ExecuteHookFailureModes(t *testing.T) {
 				t.Errorf("Expected no error but got: %v", err)
 			}
 
-			_ = mp.Shutdown()
+			_ = mp.Remove(shutdownWait)
 		})
 	}
 }
@@ -150,9 +151,9 @@ func TestManagedProcess_ExecuteHookWithTimeout(t *testing.T) {
 		},
 	}
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 	start := time.Now()
-	err := mp.executeLifecycleHooks(spec, process.PhasePreStart)
+	err := mp.runHooks(context.Background(), spec, process.PhasePreStart)
 	duration := time.Since(start)
 
 	if err == nil {
@@ -164,7 +165,7 @@ func TestManagedProcess_ExecuteHookWithTimeout(t *testing.T) {
 		t.Errorf("Hook took too long to timeout: %v", duration)
 	}
 
-	_ = mp.Shutdown()
+	_ = mp.Remove(shutdownWait)
 }
 
 func TestManagedProcess_ExecuteHookEnvironmentVariables(t *testing.T) {
@@ -189,15 +190,15 @@ func TestManagedProcess_ExecuteHookEnvironmentVariables(t *testing.T) {
 		},
 	}
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 
 	// This should not fail - environment variables should be properly set
-	err := mp.executeLifecycleHooks(spec, process.PhasePreStart)
+	err := mp.runHooks(context.Background(), spec, process.PhasePreStart)
 	if err != nil {
 		t.Errorf("executeLifecycleHooks failed: %v", err)
 	}
 
-	_ = mp.Shutdown()
+	_ = mp.Remove(shutdownWait)
 }
 
 func TestManagedProcess_HookIntegrationWithStartStop(t *testing.T) {
@@ -243,7 +244,7 @@ func TestManagedProcess_HookIntegrationWithStartStop(t *testing.T) {
 		},
 	}
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 
 	// Start the process (this should trigger pre and post start hooks)
 	err := mp.Start(spec)
@@ -261,7 +262,7 @@ func TestManagedProcess_HookIntegrationWithStartStop(t *testing.T) {
 	}
 
 	// Cleanup in case hooks failed
-	_ = mp.Shutdown()
+	_ = mp.Remove(shutdownWait)
 }
 
 func TestManagedProcess_HookFailureInPreStart(t *testing.T) {
@@ -283,7 +284,7 @@ func TestManagedProcess_HookFailureInPreStart(t *testing.T) {
 		},
 	}
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 
 	// Start should fail due to pre-start hook failure
 	err := mp.Start(spec)
@@ -301,7 +302,7 @@ func TestManagedProcess_HookFailureInPreStart(t *testing.T) {
 		t.Error("Process should not be running after pre-start hook failure")
 	}
 
-	_ = mp.Shutdown()
+	_ = mp.Remove(shutdownWait)
 }
 
 func TestManagedProcess_AsyncHookExecution(t *testing.T) {
@@ -316,18 +317,18 @@ func TestManagedProcess_AsyncHookExecution(t *testing.T) {
 			PostStart: []process.Hook{
 				{
 					Name:    "async-hook",
-					Command: "sleep 0.1 && echo 'async completed'",
+					Command: getTestCommand("async", 3),
 					RunMode: process.RunModeAsync,
 				},
 			},
 		},
 	}
 
-	mp := NewManagedProcess(spec, envMerger)
+	mp := NewSupervisor(spec, envMerger)
 
 	// Async hooks should not block execution
 	start := time.Now()
-	err := mp.executeLifecycleHooks(spec, process.PhasePostStart)
+	err := mp.runHooks(context.Background(), spec, process.PhasePostStart)
 	duration := time.Since(start)
 
 	if err != nil {
@@ -335,9 +336,9 @@ func TestManagedProcess_AsyncHookExecution(t *testing.T) {
 	}
 
 	// Should complete quickly since it's async
-	if duration > 50*time.Millisecond {
+	if duration > 2*time.Second {
 		t.Errorf("Async hook took too long: %v", duration)
 	}
 
-	_ = mp.Shutdown()
+	_ = mp.Remove(shutdownWait)
 }

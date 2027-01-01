@@ -1,25 +1,14 @@
-//go:build !windows
-
 package detector
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
-)
 
-// pidAlive returns true if a process with given pid exists (or EPERM).
-func pidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
+	"github.com/loykin/provisr/core/internal/instance"
+)
 
 // PIDFileDetector detects a process via a PID file.
 type PIDFileDetector struct {
@@ -55,14 +44,7 @@ func (d PIDFileDetector) Alive() (bool, error) {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(lines[2])), &meta); err != nil || meta.StartUnix <= 0 {
 		return false, fmt.Errorf("invalid metadata in pidfile %s", d.PIDFile)
 	}
-	if meta.StartUnix > 0 {
-		cur := getProcStartUnix(pid)
-		if cur > 0 && cur != meta.StartUnix {
-			return false, nil // PID reused; not our process
-		}
-	}
-
-	return pidAlive(pid), nil
+	return instance.Alive(pid, meta.StartUnix)
 }
 
 func (d PIDFileDetector) Describe() string { return "pidfile:" + d.PIDFile }
@@ -70,5 +52,5 @@ func (d PIDFileDetector) Describe() string { return "pidfile:" + d.PIDFile }
 // PIDDetector detects by a provided PID number.
 type PIDDetector struct{ PID int }
 
-func (d PIDDetector) Alive() (bool, error) { return pidAlive(d.PID), nil }
+func (d PIDDetector) Alive() (bool, error) { return instance.Alive(d.PID, 0) }
 func (d PIDDetector) Describe() string     { return fmt.Sprintf("pid:%d", d.PID) }

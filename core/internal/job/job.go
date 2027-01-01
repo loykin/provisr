@@ -204,7 +204,7 @@ func (j *Job) runProcess(jobProcess *JobProcess) {
 	)
 
 	// Register process with manager. RegisterN both creates and starts the
-	// process (Manager.Register calls ManagedProcess.Start internally) — a
+	// process (Manager.Register calls Supervisor.Start internally) — a
 	// separate Start call here was redundant and, worse, always failed with
 	// "already running" since the process was already in StateRunning by
 	// the time it ran, marking every job Failed regardless of whether the

@@ -98,28 +98,10 @@ func FuzzSpecValidation(f *testing.F) {
 			Instances:       instancesInt,
 		}
 
-		// Test that creating a process with this spec doesn't crash
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Errorf("New panicked with spec %+v: %v", spec, r)
-				}
-			}()
-
-			proc := New(spec)
-			if proc == nil {
-				t.Error("New returned nil process")
-				return
-			}
-
-			// Test basic operations don't crash
-			_ = proc.Snapshot()
-			// Name might not be set until the process starts running
-			// For fuzzing, we mainly care about no crashes
-
-			// Test other safe operations
-			proc.StopRequested()
-		}()
+		// None of these may panic.
+		_ = spec.Validate()
+		_ = spec.DeepCopy()
+		_ = spec.BuildCommand()
 	})
 }
 

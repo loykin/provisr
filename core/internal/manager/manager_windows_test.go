@@ -21,8 +21,8 @@ func TestStateBasedCommandValidation_Windows(t *testing.T) {
 		Command: getTestCommand("state-test", 2), // 2 second process
 	}
 
-	mp := NewManagedProcess(spec, mockEnvMerger)
-	defer func() { _ = mp.Shutdown() }()
+	mp := NewSupervisor(spec, mockEnvMerger)
+	defer func() { _ = mp.Remove(shutdownWait) }()
 
 	t.Run("StartAlreadyRunning_Windows", func(t *testing.T) {
 		// Start the process
@@ -54,8 +54,8 @@ func TestStateBasedCommandValidation_Windows(t *testing.T) {
 			StartDuration: 500 * time.Millisecond,          // Longer duration for Windows
 		}
 
-		slowMp := NewManagedProcess(slowSpec, mockEnvMerger)
-		defer func() { _ = slowMp.Shutdown() }()
+		slowMp := NewSupervisor(slowSpec, mockEnvMerger)
+		defer func() { _ = slowMp.Remove(shutdownWait) }()
 
 		// Start the process asynchronously
 		startChan := make(chan error, 1)
@@ -127,8 +127,8 @@ func TestStateBasedCommandValidation_Windows(t *testing.T) {
 	t.Run("StopWhileStopping_Windows", func(t *testing.T) {
 		// mp is still running here, so this needs a process of its own.
 		spec := process.Spec{Name: "stop-test", Command: getTestCommand("stop-test", 10)}
-		mp := NewManagedProcess(spec, mockEnvMerger)
-		defer func() { _ = mp.Shutdown() }()
+		mp := NewSupervisor(spec, mockEnvMerger)
+		defer func() { _ = mp.Remove(shutdownWait) }()
 		if err := mp.Start(spec); err != nil {
 			t.Fatalf("Failed to start process: %v", err)
 		}

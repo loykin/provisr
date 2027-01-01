@@ -26,3 +26,10 @@ type processInfo struct {
 	startedAt time.Time
 	ended     bool // it has ended and waits for its parent to collect it
 }
+
+// startedIn compares with a recorded second. Linux derives the start from the
+// boot time, which may move by one.
+func (p processInfo) startedIn(unix int64) bool {
+	diff := p.startedAt.Unix() - unix
+	return -1 <= diff && diff <= 1
+}

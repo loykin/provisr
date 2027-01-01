@@ -2,11 +2,13 @@ package process
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // PIDMeta holds additional identity information for a PID to avoid PID reuse issues.
@@ -15,7 +17,36 @@ type PIDMeta struct {
 	StartUnix int64 `json:"start_unix"`
 }
 
-// ReadPIDFile reads the canonical three-line PID file written by Process:
+// WritePIDFile records a running process, so that it can be recovered after
+// provisr itself was restarted.
+func WritePIDFile(path string, pid int, spec Spec, startedAt time.Time) error {
+	specJSON, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	metaJSON, err := json.Marshal(PIDMeta{StartUnix: startedAt.Unix()})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	body := strconv.Itoa(pid) + "\n" + string(specJSON) + "\n" + string(metaJSON)
+	return os.WriteFile(path, []byte(body), 0o600)
+}
+
+// RemovePIDFile removes the record of an ended process. A file that stays
+// behind does no harm: recovery compares the start time.
+func RemovePIDFile(path string) {
+	if path == "" {
+		return
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		slog.Warn("Failed to remove PID file", "file", path, "error", err)
+	}
+}
+
+// ReadPIDFile reads the three-line PID file written by WritePIDFile:
 // PID, JSON-encoded Spec, and JSON-encoded PIDMeta.
 func ReadPIDFile(path string) (int, *Spec, *PIDMeta, error) {
 	b, err := os.ReadFile(path)
@@ -53,46 +84,4 @@ func ReadPIDFile(path string) (int, *Spec, *PIDMeta, error) {
 		return 0, nil, nil, fmt.Errorf("invalid meta in PID file %q: start_unix must be positive", path)
 	}
 	return pid, &spec, &meta, nil
-}
-
-// VerifyPIDFile reads the PID file at path and performs best-effort identity
-// verification via start-time comparison when meta is present.
-// It does NOT check whether the process is currently alive; that is left to
-// the caller (e.g. ManagedProcess.Recover → DetectAlive).
-//
-// Return semantics:
-//   - (pid>0, spec, nil) — PID passed identity verification (or no meta to check against)
-//   - (0,    spec, nil) — file absent, invalid content, or PID identity mismatch (not an error for callers)
-//   - (0,    nil,  err) — OS-level I/O error (permissions, disk fault)
-//
-// Identity check: when meta.StartUnix > 0 and getProcStartUnix returns a
-// non-zero value that differs from meta.StartUnix, the PID is considered reused
-// and pid=0 is returned.  When getProcStartUnix returns 0 (platform limitation
-// or early boot), the check is skipped and the raw PID is returned as-is.
-func VerifyPIDFile(path string) (int, *Spec, error) {
-	rawPID, spec, meta, err := ReadPIDFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil, nil
-		}
-		var pathErr *os.PathError
-		if !errors.As(err, &pathErr) {
-			// Content error (invalid PID value, parse failure) → no usable PID.
-			// Don't propagate: callers should see this as "no process to recover".
-			return 0, nil, nil
-		}
-		return 0, nil, err // OS-level error (permissions, I/O)
-	}
-	// Defensive: ReadPIDFile returns error for pid<=0, but guard anyway.
-	if rawPID <= 0 {
-		return 0, spec, nil
-	}
-	if meta != nil && meta.StartUnix > 0 {
-		cur := getProcStartUnix(rawPID)
-		if cur > 0 && cur != meta.StartUnix {
-			return 0, spec, nil // PID reused
-		}
-		// cur==0 → platform can't determine start time; skip check and trust the PID.
-	}
-	return rawPID, spec, nil
 }

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -16,19 +17,22 @@ import (
 	"github.com/loykin/provisr/core/stats"
 )
 
+// shutdownWait is how long processes may clean up when nobody says otherwise.
+const shutdownWait = 3 * time.Second
+
 // Manager provides a cleaner interface with reduced complexity
 // and clearer locking patterns compared to the old Manager-Handler-Supervisor trinity.
 //
 // Lock Hierarchy:
 // 1. mu (manager-level lock) - protects processes map and shared resources
-// 2. Individual ManagedProcess locks - managed internally
+// 2. Individual Supervisor locks - managed internally
 //
 // This design eliminates the complex three-layer architecture and provides
 // better debuggability and performance.
 type Manager struct {
 	// Manager-level state (protected by mu)
 	mu        sync.RWMutex
-	processes map[string]*ManagedProcess
+	processes map[string]*Supervisor
 	groups    map[string]InstanceGroup
 
 	// Shared resources
@@ -44,7 +48,7 @@ type Manager struct {
 func NewManager() *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{
-		processes:     make(map[string]*ManagedProcess),
+		processes:     make(map[string]*Supervisor),
 		groups:        make(map[string]InstanceGroup),
 		envManager:    env.New(),
 		metricsCtx:    ctx,
@@ -154,9 +158,9 @@ func (m *Manager) RegisterN(spec process.Spec) error {
 			return fmt.Errorf("process %q is already registered", instanceSpec.Name)
 		}
 	}
-	created := make([]*ManagedProcess, 0, len(specs))
+	created := make([]*Supervisor, 0, len(specs))
 	for _, instanceSpec := range specs {
-		up := NewManagedProcess(instanceSpec, m.mergeEnv, m.emitter)
+		up := NewSupervisor(instanceSpec, m.mergeEnv, m.emitter)
 		if len(m.histSinks) > 0 {
 			up.SetHistory(m.histSinks...)
 		}
@@ -175,7 +179,7 @@ func (m *Manager) RegisterN(spec process.Spec) error {
 			}
 			m.mu.Unlock()
 			for _, createdProcess := range created {
-				_ = createdProcess.Shutdown()
+				_ = createdProcess.Remove(shutdownWait)
 			}
 			return err
 		}
@@ -253,7 +257,7 @@ func (m *Manager) startWithDependencies(name string, spec process.Spec, knownSpe
 		}
 	}
 
-	if status := up.Status(); status.Running {
+	if up.Status().State == "running" {
 		return nil
 	}
 
@@ -274,46 +278,31 @@ func (m *Manager) GetSpec(name string) (process.Spec, error) {
 		return process.Spec{}, fmt.Errorf("process %s not found", name)
 	}
 
-	up.mu.RLock()
-	proc := up.proc
-	up.mu.RUnlock()
-
-	if proc == nil {
-		return process.Spec{}, fmt.Errorf("process %q has no process instance", name)
-	}
-
-	spec := proc.GetSpec()
-	if spec == nil {
-		return process.Spec{}, fmt.Errorf("process %q has no spec defined", name)
-	}
-	return *spec, nil
+	return up.GetSpec(), nil
 }
 
-// Recover reads spec.PIDFile, marks the process Running if the recorded PID is
-// still alive, or Stopped if it is dead. The process is never restarted.
+// Recover reads spec.PIDFile and takes over the process recorded there, or
+// registers it as stopped if that one has ended. The process is never started.
 // Call this once at startup to re-attach to processes that survived a provisr
 // restart without triggering unwanted restarts of already-dead processes.
+//
+// It fails when it cannot find out whether the process runs, which includes
+// that one of spec.Detectors sees it running without a PID file to control it
+// by. It is registered as stopped then.
 func (m *Manager) Recover(spec process.Spec) error {
 	up := m.ensureProcess(spec.Name)
-
-	if spec.PIDFile != "" {
-		pid, specFromFile, err := process.VerifyPIDFile(spec.PIDFile)
-		if err != nil {
-			return fmt.Errorf("recover %q: reading PID file: %w", spec.Name, err)
-		}
-		if pid > 0 {
-			s := specFromFile
-			if s == nil {
-				s = &spec
-			}
-			s.Name = spec.Name
-			up.Recover(*s, pid)
-			return nil
+	running, err := up.Recover(spec)
+	if err != nil {
+		return fmt.Errorf("recover %q: %w", spec.Name, err)
+	}
+	if running {
+		return nil
+	}
+	for _, d := range spec.Detectors {
+		if alive, _ := d.Alive(); alive {
+			return fmt.Errorf("recover %q: running according to %s, but not under control of provisr", spec.Name, d.Describe())
 		}
 	}
-
-	// No PID file, content invalid, or PID identity mismatch — register as stopped.
-	up.Recover(spec, 0)
 	return nil
 }
 
@@ -369,7 +358,7 @@ func processInstanceNames(base string, instances int) []string {
 // so separately registered names such as "demo-canary" keep their historical
 // behavior without being treated as numbered instances during scaling.
 func (m *Manager) unregisterExact(names []string, wait time.Duration) error {
-	processes := make([]*ManagedProcess, 0, len(names))
+	processes := make([]*Supervisor, 0, len(names))
 
 	m.mu.Lock()
 	for _, name := range names {
@@ -382,7 +371,7 @@ func (m *Manager) unregisterExact(names []string, wait time.Duration) error {
 
 	var firstErr error
 	for _, up := range processes {
-		if err := up.Stop(wait); err != nil && firstErr == nil {
+		if err := up.Remove(wait); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -519,7 +508,7 @@ func (m *Manager) Unregister(name string, wait time.Duration) error {
 	m.mu.Unlock()
 
 	// Stop the process
-	if err := up.Stop(wait); err != nil {
+	if err := up.Remove(wait); err != nil {
 		return err
 	}
 
@@ -569,7 +558,7 @@ func (m *Manager) StartAll(base string) error {
 
 	var firstErr error
 	for _, name := range names {
-		if status, err := m.Status(name); err == nil && status.Running {
+		if status, err := m.Status(name); err == nil && status.State == "running" {
 			continue
 		}
 		if err := m.Start(name); err != nil && firstErr == nil {
@@ -581,7 +570,7 @@ func (m *Manager) StartAll(base string) error {
 
 // StopAll stops all processes matching a base name pattern
 func (m *Manager) StopAll(base string, wait time.Duration) error {
-	var processes []*ManagedProcess
+	var processes []*Supervisor
 
 	m.mu.RLock()
 	for name, up := range m.processes {
@@ -603,7 +592,7 @@ func (m *Manager) StopAll(base string, wait time.Duration) error {
 
 // UnregisterAll stops and unregisters all processes matching a base name pattern
 func (m *Manager) UnregisterAll(base string, wait time.Duration) error {
-	var processes []*ManagedProcess
+	var processes []*Supervisor
 	var names []string
 
 	m.mu.Lock()
@@ -623,7 +612,7 @@ func (m *Manager) UnregisterAll(base string, wait time.Duration) error {
 	// Stop all processes
 	var firstErr error
 	for _, up := range processes {
-		if err := up.Stop(wait); err != nil && firstErr == nil {
+		if err := up.Remove(wait); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -669,7 +658,8 @@ func (m *Manager) Count(base string) (int, error) {
 	return count, nil
 }
 
-// Shutdown gracefully shuts down all processes
+// Shutdown ends all processes at the same time, except detached ones, which
+// keep running and can be recovered from their PID files.
 func (m *Manager) Shutdown() error {
 	// Stop metrics collection first
 	if m.metricsCancel != nil {
@@ -686,21 +676,23 @@ func (m *Manager) Shutdown() error {
 
 	// Shut down all processes
 	m.mu.RLock()
-	processes := make([]*ManagedProcess, 0, len(m.processes))
+	processes := make([]*Supervisor, 0, len(m.processes))
 	for _, up := range m.processes {
 		processes = append(processes, up)
 	}
 	m.mu.RUnlock()
 
-	for _, up := range processes {
-		_ = up.Shutdown()
+	errs := make([]error, len(processes))
+	var stopping sync.WaitGroup
+	for i, up := range processes {
+		stopping.Go(func() { errs[i] = up.Shutdown(shutdownWait) })
 	}
-
-	return nil
+	stopping.Wait()
+	return errors.Join(errs...)
 }
 
-// ensureProcess gets or creates a ManagedProcess for the given name
-func (m *Manager) ensureProcess(name string) *ManagedProcess {
+// ensureProcess gets or creates a Supervisor for the given name
+func (m *Manager) ensureProcess(name string) *Supervisor {
 	m.mu.RLock()
 	up := m.processes[name]
 	m.mu.RUnlock()
@@ -713,9 +705,9 @@ func (m *Manager) ensureProcess(name string) *ManagedProcess {
 	// Double-check after acquiring write lock
 	up = m.processes[name]
 	if up == nil {
-		// Create new ManagedProcess with injected dependencies
+		// Create new Supervisor with injected dependencies
 		spec := process.Spec{Name: name}
-		up = NewManagedProcess(
+		up = NewSupervisor(
 			spec,
 			m.mergeEnv,
 			m.emitter,
@@ -813,30 +805,11 @@ func (m *Manager) ApplyConfig(specs []process.Spec) error {
 
 		// Try recover from PID file if configured
 		if ds.PIDFile != "" {
-			// VerifyPIDFile performs identity verification (start-time check).
-			// Missing or invalid content means there is no process to recover.
-			// I/O errors must abort to avoid starting a duplicate process when
-			// the existing PID file cannot be inspected.
-			pid, specFromFile, err := process.VerifyPIDFile(ds.PIDFile)
-			if err != nil {
-				return fmt.Errorf("apply config %q: reading PID file: %w", name, err)
-			}
-			if pid > 0 {
-				// Prefer spec from PID file if available (preserve historical details)
-				if specFromFile != nil {
-					specFromFile.Name = name
-					// InlineConfig is excluded from JSON (see process.Spec), so it
-					// never survives the PID file's JSON round-trip — it must be
-					// reapplied from the freshly-loaded desired spec, which is
-					// always authoritative for provenance regardless of how old
-					// the recovered PID file's snapshot is.
-					specFromFile.InlineConfig = ds.InlineConfig
-					up.Recover(*specFromFile, pid)
-				} else {
-					ds.Name = name
-					up.Recover(ds, pid)
-				}
-				// After recover, if alive state was false, we'll fall through to start
+			// An error must abort, to avoid starting a duplicate of a process
+			// that could not be examined.
+			ds.Name = name
+			if _, err := up.Recover(ds); err != nil {
+				return fmt.Errorf("apply config %q: %w", name, err)
 			}
 		}
 
@@ -856,7 +829,7 @@ func (m *Manager) ApplyConfig(specs []process.Spec) error {
 
 	// Then, stop and cleanup processes that are no longer desired
 	m.mu.RLock()
-	existing := make(map[string]*ManagedProcess, len(m.processes))
+	existing := make(map[string]*Supervisor, len(m.processes))
 	for n, up := range m.processes {
 		existing[n] = up
 	}
@@ -864,7 +837,7 @@ func (m *Manager) ApplyConfig(specs []process.Spec) error {
 
 	for name, up := range existing {
 		if _, ok := desired[name]; !ok {
-			_ = up.Shutdown()
+			_ = up.Remove(shutdownWait)
 			// Remove from map
 			m.mu.Lock()
 			delete(m.processes, name)

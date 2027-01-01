@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -767,12 +768,13 @@ func runSimpleServeCommand(flags *ServeFlags, args []string) error {
 
 	fmt.Println("Shutting down...")
 	stopRetention()
-	if cronScheduler != nil {
-		_ = cronScheduler.Stop()
-	}
+	// From the outside in, so that nothing starts a process that was just ended.
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancelShutdown()
-	return server.Shutdown(shutdownCtx)
+	err = server.Shutdown(shutdownCtx)
+	_ = cronScheduler.Stop()
+	_ = jobManager.Shutdown()
+	return errors.Join(err, mgr.Shutdown())
 }
 
 // createAuthCommand creates the auth command with subcommands

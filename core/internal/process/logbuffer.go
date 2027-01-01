@@ -18,24 +18,24 @@ type LogLine struct {
 	Text   string `json:"text"`
 }
 
-// logRingBuffer is a fixed-capacity, thread-safe ring buffer of captured
+// LogBuffer is a fixed-capacity, thread-safe ring buffer of captured
 // stdout/stderr lines. It exists so the live-tail API works regardless of
 // whether file-based logging is configured for a process.
-type logRingBuffer struct {
+type LogBuffer struct {
 	mu       sync.Mutex
 	lines    []LogLine
 	capacity int
 	nextOff  uint64
 }
 
-func newLogRingBuffer(capacity int) *logRingBuffer {
+func NewLogBuffer(capacity int) *LogBuffer {
 	if capacity <= 0 {
 		capacity = defaultLogBufferCapacity
 	}
-	return &logRingBuffer{capacity: capacity}
+	return &LogBuffer{capacity: capacity}
 }
 
-func (b *logRingBuffer) append(stream, text string) {
+func (b *LogBuffer) append(stream, text string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.lines = append(b.lines, LogLine{Offset: b.nextOff, Stream: stream, Text: text})
@@ -45,12 +45,12 @@ func (b *logRingBuffer) append(stream, text string) {
 	}
 }
 
-// since returns buffered lines with Offset >= since (oldest first, capped
+// Since returns buffered lines with Offset >= since (oldest first, capped
 // at limit if positive) plus the offset to pass as `since` on the next
 // poll. If since is older than everything still buffered (evicted), all
 // currently buffered lines are returned — the caller can't get lines that
 // no longer exist, but won't error either.
-func (b *logRingBuffer) since(since uint64, limit int) ([]LogLine, uint64) {
+func (b *LogBuffer) Since(since uint64, limit int) ([]LogLine, uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -79,16 +79,16 @@ func (b *logRingBuffer) since(since uint64, limit int) ([]LogLine, uint64) {
 }
 
 // lineTeeWriter splits a byte stream into lines, appending each complete
-// line to a logRingBuffer as it arrives, then passes the raw bytes through
+// line to a LogBuffer as it arrives, then passes the raw bytes through
 // unchanged to an optional underlying writer (e.g. file-based logging).
 type lineTeeWriter struct {
-	buf    *logRingBuffer
+	buf    *LogBuffer
 	stream string
 	next   []byte
 	passTo io.Writer
 }
 
-func newLineTeeWriter(buf *logRingBuffer, stream string, passTo io.Writer) *lineTeeWriter {
+func NewLineTeeWriter(buf *LogBuffer, stream string, passTo io.Writer) *lineTeeWriter {
 	return &lineTeeWriter{buf: buf, stream: stream, passTo: passTo}
 }
 

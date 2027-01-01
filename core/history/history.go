@@ -35,6 +35,8 @@ type Event struct {
 // Sink is a destination for history events.
 // Implementations must be safe for concurrent use.
 type Sink interface {
+	// Send must not wait for a command on the process the event is about, such
+	// as Stop or Unregister: the process handles it only after Send returned.
 	Send(ctx context.Context, e Event) error
 }
 
