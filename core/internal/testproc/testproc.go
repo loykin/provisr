@@ -34,9 +34,15 @@ const (
 	Fail Mode = "fail"
 	// Parent starts a Beat child and waits.
 	Parent Mode = "parent"
-	// OrphanFail starts a Beat child that keeps the output pipes open, then
-	// exits 7.
+	// OrphanFail starts a Beat child that keeps the output pipes open, and exits
+	// 7 once the child is running.
 	OrphanFail Mode = "orphan-fail"
+	// OrphanStubborn is OrphanFail with a Stubborn child.
+	OrphanStubborn Mode = "orphan-stubborn"
+	// Stubborn is Beat, but ignores every request to terminate.
+	Stubborn Mode = "stubborn"
+	// Print writes "out" and "err" to the two outputs and exits 3.
+	Print Mode = "print"
 	// Graceful appends one byte when ready and a second one when it is asked
 	// to terminate, then exits 0.
 	Graceful Mode = "graceful"
@@ -46,17 +52,23 @@ const (
 	SleepOnce Mode = "sleep-once"
 )
 
-func init() {
-	mode := Mode(os.Getenv(modeEnv))
-	if mode == "" {
-		return
+// Main is the TestMain of every package that uses this one. The programs cannot
+// run from an init function: until all of those have returned, Go does not
+// deliver console events on Windows.
+func Main(m *testing.M) {
+	if mode := Mode(os.Getenv(modeEnv)); mode != "" {
+		os.Exit(run(mode, os.Getenv(fileEnv)))
 	}
-	os.Exit(run(mode, os.Getenv(fileEnv)))
+	os.Exit(m.Run())
 }
 
 func run(mode Mode, file string) int {
 	switch mode {
-	case Beat:
+	case Beat, Stubborn:
+		if mode == Stubborn {
+			// Ignoring CTRL_BREAK_EVENT needs a handler on Windows.
+			signal.Notify(make(chan os.Signal, 1), os.Interrupt, syscall.SIGTERM)
+		}
 		for end := time.Now().Add(maxLifetime); time.Now().Before(end) && !released(file); {
 			mark(file)
 			time.Sleep(beatInterval)
@@ -66,14 +78,27 @@ func run(mode Mode, file string) int {
 	case Fail:
 		mark(file)
 		return 1
-	case Parent, OrphanFail:
+	case Print:
+		_, _ = os.Stdout.WriteString("out")
+		_, _ = os.Stderr.WriteString("err")
+		return 3
+	case Parent, OrphanFail, OrphanStubborn:
+		childMode := Beat
+		if mode == OrphanStubborn {
+			childMode = Stubborn
+		}
 		child := exec.Command(os.Args[0])
-		child.Env = append(os.Environ(), modeEnv+"="+string(Beat))
+		child.Env = append(os.Environ(), modeEnv+"="+string(childMode))
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			return 2
 		}
-		if mode == OrphanFail {
+		if mode != Parent {
+			for end := time.Now().Add(maxLifetime); time.Now().Before(end); time.Sleep(beatInterval / 5) {
+				if _, err := os.Stat(file); err == nil {
+					break
+				}
+			}
 			return 7
 		}
 		waitReleased(file)
