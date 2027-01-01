@@ -220,7 +220,7 @@ func TestInlineConfiguredInstancesAreBlocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := NewRouter(mgr, "").Handler()
-	for _, query := range []string{"name=cfgproc-1", "base=cfgproc"} {
+	for _, query := range []string{"name=cfgproc-1", "base=cfgproc", "base=cfgproc-1", "wildcard=cfgproc*", "wildcard=*-1", "wildcard=*"} {
 		if rec := doReq(t, h, http.MethodPost, "/unregister?"+query, nil); rec.Code != http.StatusConflict {
 			t.Errorf("unregister %s: expected 409, got %d: %s", query, rec.Code, rec.Body.String())
 		}

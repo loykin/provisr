@@ -98,15 +98,23 @@ func newSupervisor(spec process.Spec, shared shared) *Supervisor {
 
 // Start runs spec and returns once it is up, including its post_start hooks.
 // It fails if the process is starting or running already.
-func (s *Supervisor) Start(spec process.Spec) error { return s.start(spec, false) }
+func (s *Supervisor) Start(spec process.Spec) error {
+	_, err := s.start(spec, false)
+	return err
+}
 
 // EnsureRunning is Start for those who only need the process, such as one that
 // depends on it: a start that is already going on is waited for, and a process
 // that runs is left alone.
-func (s *Supervisor) EnsureRunning(spec process.Spec) error { return s.start(spec, true) }
+func (s *Supervisor) EnsureRunning(spec process.Spec) error {
+	_, err := s.start(spec, true)
+	return err
+}
 
-func (s *Supervisor) start(spec process.Spec, join bool) error {
-	return s.call(func(reply chan error) {
+// start also reports whether it is this call that made the process wanted. That
+// holds even if it fails, as auto_restart then keeps trying.
+func (s *Supervisor) start(spec process.Spec, join bool) (mine bool, err error) {
+	err = s.call(func(reply chan error) {
 		switch {
 		case s.phase == starting && join:
 			s.starts = append(s.starts, reply)
@@ -120,11 +128,13 @@ func (s *Supervisor) start(spec process.Spec, join bool) error {
 		case s.alive():
 			reply <- fmt.Errorf("process '%s' is already running (PID: %d)", s.spec.Name, s.current.PID())
 		default:
+			mine = !s.want
 			s.update(func() { s.spec, s.want = spec, true })
 			s.failures, s.lastAttempt = 0, time.Time{}
 			s.starts = append(s.starts, reply)
 		}
 	})
+	return mine, err
 }
 
 // Wait returns once the process has ended and is not going to be started again,

@@ -116,7 +116,21 @@ func (m *Manager) getProcessPIDs() map[string]int32 {
 // Register registers and starts a process, or all of its instances. If the name
 // is already registered, those that do not run are started with this spec. A
 // process that could not be started stays registered.
-func (m *Manager) Register(spec process.Spec) error {
+func (m *Manager) Register(spec process.Spec) error { return m.register(spec, &launch{m: m}) }
+
+// RegisterAll is Register for several specs, in order. If one of them fails,
+// what this call started is stopped again, and nothing else.
+func (m *Manager) RegisterAll(specs []process.Spec) error {
+	l := &launch{m: m}
+	for _, spec := range specs {
+		if err := m.register(spec, l); err != nil {
+			return errors.Join(fmt.Errorf("%s: %w", spec.Name, err), stop(l.started, shutdownWait))
+		}
+	}
+	return nil
+}
+
+func (m *Manager) register(spec process.Spec, l *launch) error {
 	if err := spec.Validate(); err != nil {
 		return err
 	}
@@ -130,7 +144,7 @@ func (m *Manager) Register(spec process.Spec) error {
 	if !slices.ContainsFunc(members, func(p *member) bool { return p.Status().State != "running" }) {
 		return nil
 	}
-	return m.startAll(m.registry.assign(s, spec))
+	return l.startAll(m.registry.assign(s, spec))
 }
 
 // RegisterN registers and starts all instances of a process that is not
@@ -194,13 +208,24 @@ func (m *Manager) Start(name string) error {
 	if err != nil {
 		return err
 	}
-	return m.start(p, nil, nil)
+	return m.start(p)
+}
+
+func (m *Manager) start(p *member) error { return (&launch{m: m}).start(p, nil) }
+
+func (m *Manager) startAll(members []*member) error { return (&launch{m: m}).startAll(members) }
+
+// launch is what one call starts, dependencies included.
+type launch struct {
+	m       *Manager
+	blocked map[*member]error // not to be started, and why
+	started []*member         // wanted only since this call
 }
 
 // startAll starts members in order, up to the first that fails.
-func (m *Manager) startAll(members []*member) error {
+func (l *launch) startAll(members []*member) error {
 	for _, p := range members {
-		if err := m.start(p, nil, nil); err != nil {
+		if err := l.start(p, nil); err != nil {
 			return err
 		}
 	}
@@ -208,38 +233,39 @@ func (m *Manager) startAll(members []*member) error {
 }
 
 // start starts p after the processes it depends on. path leads from the first
-// process to p. Nothing in blocked is started.
-func (m *Manager) start(p *member, path []string, blocked map[*member]error) error {
+// process to p.
+func (l *launch) start(p *member, path []string) error {
 	if slices.Contains(path, p.name) {
 		return fmt.Errorf("process dependency cycle: %s", strings.Join(append(path, p.name), " -> "))
 	}
-	if err := blocked[p]; err != nil {
+	if err := l.blocked[p]; err != nil {
 		return err
 	}
 	path = append(slices.Clip(path), p.name)
 
-	spec := m.registry.specOf(p)
+	spec := l.m.registry.specOf(p)
 	for _, name := range spec.DependsOn {
-		dependencies := m.registry.find(name)
+		dependencies := l.m.registry.find(name)
 		if len(dependencies) == 0 {
 			return fmt.Errorf("process %q: dependency %q is not registered", p.name, name)
 		}
 		for _, dependency := range dependencies {
-			if err := m.start(dependency, path, blocked); err != nil {
+			if err := l.start(dependency, path); err != nil {
 				return fmt.Errorf("process %q: dependency %q failed: %w", p.name, dependency.name, err)
 			}
 		}
 	}
 
-	start := p.Supervisor.EnsureRunning
-	if len(path) == 1 {
-		// What the caller asked for. Starting it twice at once is a mistake.
-		if p.Status().State == "running" {
-			return nil
-		}
-		start = p.Supervisor.Start
+	// What the caller asked for is not to be started twice at once.
+	asked := len(path) == 1
+	if asked && p.Status().State == "running" {
+		return nil
 	}
-	if err := start(spec); err != nil {
+	mine, err := p.Supervisor.start(spec, !asked)
+	if mine {
+		l.started = append(l.started, p)
+	}
+	if err != nil {
 		return fmt.Errorf("start process %q: %w", p.name, err)
 	}
 	return nil
@@ -350,6 +376,10 @@ func (m *Manager) ProcessBase(name string) (string, error) {
 	return base, err
 }
 
+// ProcessBases returns the base names of the processes that pattern means. See
+// StartAll for patterns.
+func (m *Manager) ProcessBases(pattern string) []string { return m.registry.bases(pattern) }
+
 // UpdateInstances replaces the spec of the set that currentName belongs to and
 // restarts it, with as many instances as spec says. If the new spec does not
 // start, the set is restored as it was. It returns the base name used for
@@ -401,6 +431,18 @@ func (m *Manager) UnregisterInstances(currentName string, wait time.Duration) (s
 		return "", err
 	}
 	return base, nil
+}
+
+// UnregisterBases removes the complete sets with these base names, at the same
+// time. A name that is not registered is skipped.
+func (m *Manager) UnregisterBases(bases []string, wait time.Duration) error {
+	var members []*member
+	for _, base := range bases {
+		if _, _, set, err := m.registry.setOf(base); err == nil {
+			members = append(members, set...)
+		}
+	}
+	return m.unregister(members, wait)
 }
 
 func (m *Manager) unregister(members []*member, wait time.Duration) error {
@@ -455,7 +497,7 @@ func (m *Manager) LogsSince(name string, since uint64, limit int) ([]process.Log
 func (m *Manager) StartAll(pattern string) error {
 	var errs []error
 	for _, p := range m.registry.find(pattern) {
-		errs = append(errs, m.start(p, nil, nil))
+		errs = append(errs, m.start(p))
 	}
 	return errors.Join(errs...)
 }
@@ -580,14 +622,14 @@ func (m *Manager) ApplyConfig(specs []process.Spec) error {
 		members = append(members, m.registry.assign(s, spec)...)
 	}
 
-	unknown := make(map[*member]error)
+	l := &launch{m: m, blocked: make(map[*member]error)}
 	for _, p := range members {
 		if _, err := m.recover(p); err != nil {
-			unknown[p] = err
+			l.blocked[p] = err
 		}
 	}
 	for _, p := range members {
-		if err := m.start(p, nil, unknown); err != nil {
+		if err := l.start(p, nil); err != nil {
 			errs = append(errs, fmt.Errorf("apply config %q: %w", p.name, err))
 		}
 	}
@@ -674,7 +716,7 @@ func (m *Manager) InstanceGroupStart(groupName string) error {
 			errs = append(errs, fmt.Errorf("failed to start %s: %w", spec.Name, errNotFound(spec.Name)))
 		}
 		for _, p := range members {
-			if err := m.start(p, nil, nil); err != nil {
+			if err := m.start(p); err != nil {
 				errs = append(errs, fmt.Errorf("failed to start %s: %w", p.name, err))
 			}
 		}

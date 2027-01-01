@@ -25,19 +25,11 @@ type Group struct {
 
 func New(mgr *manager.Manager) *Group { return &Group{mgr: mgr} }
 
-// Start starts all members. If any start fails, it stops any members that
-// have already been started in this call and returns the error.
+// Start starts all members. If one fails, what this call started is stopped
+// again. Processes that ran before keep running.
 func (g *Group) Start(gs ServiceGroup) error {
-	started := make([]process.Spec, 0, len(gs.Members))
-	for _, m := range gs.Members {
-		started = append(started, m) // some of its instances may run even if it fails
-		if err := g.mgr.Register(m); err != nil {
-			// rollback: stop previously started members
-			for i := len(started) - 1; i >= 0; i-- {
-				_ = g.mgr.StopAll(started[i].Name, 2*time.Second)
-			}
-			return fmt.Errorf("group %s start failed on %s: %w", gs.Name, m.Name, err)
-		}
+	if err := g.mgr.RegisterAll(gs.Members); err != nil {
+		return fmt.Errorf("group %s start failed on %w", gs.Name, err)
 	}
 	return nil
 }

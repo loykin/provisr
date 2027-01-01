@@ -141,6 +141,10 @@ func (m *Manager) GetSpec(name string) (Spec, error) {
 	return m.inner.GetSpec(name)
 }
 func (m *Manager) ProcessBase(name string) (string, error) { return m.inner.ProcessBase(name) }
+func (m *Manager) ProcessBases(pattern string) []string    { return m.inner.ProcessBases(pattern) }
+func (m *Manager) UnregisterBases(bases []string, wait time.Duration) error {
+	return m.inner.UnregisterBases(bases, wait)
+}
 func (m *Manager) Unregister(name string, wait time.Duration) error {
 	return m.inner.Unregister(name, wait)
 }

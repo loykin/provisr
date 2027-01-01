@@ -219,6 +219,17 @@ func (r *registry) setOfLocked(name string) *set {
 	return r.sets[name]
 }
 
+// bases returns the base names of the sets that the processes meant by pattern
+// belong to, sorted.
+func (r *registry) bases(pattern string) []string {
+	var bases []string
+	for _, m := range r.find(pattern) {
+		bases = append(bases, m.set.base)
+	}
+	slices.Sort(bases)
+	return slices.Compact(bases)
+}
+
 func (r *registry) specOf(m *member) process.Spec {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

@@ -433,7 +433,8 @@ one has files of its own: `web.pid` becomes `web-1.pid`, and a log file set with
 `stdout = "out.log"` becomes `out-1.log`.
 
 In the HTTP API, `base=web` means exactly these instances. Use a pattern such as
-`wildcard=web*` for everything that starts with `web`. The same holds for
+`wildcard=web*` for everything that starts with `web`. Unregistering one instance
+unregisters all of them, as they share one definition. The same holds for
 `depends_on` and groups: `web` means all of its instances and nothing else.
 
 Stop such a process before upgrading from a version in which all instances

@@ -1460,51 +1460,68 @@ func (r *Router) handleUnregister(c *gin.Context) {
 		writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
 		return
 	}
-	persistedName := selector.base
-	if selector.name != "" {
-		persistedName, err = r.mgr.ProcessBase(selector.name)
-		if err != nil {
-			writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
-			return
-		}
-	}
-	if persistedName != "" && r.isInlineConfiguredProcess(persistedName) {
-		writeJSON(c, http.StatusConflict, errInlineConfigured("process", persistedName))
+	bases, err := r.basesToUnregister(selector)
+	if err != nil {
+		writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
 		return
 	}
-	var backup programFileBackup
-	if persistedName != "" {
-		backup, err = r.backupProgramFile(persistedName)
-		if err != nil {
-			writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
+	// Look at all of them before touching one.
+	for _, base := range bases {
+		if r.isInlineConfiguredProcess(base) {
+			writeJSON(c, http.StatusConflict, errInlineConfigured("process", base))
 			return
 		}
-		if err = r.removeProgramFile(persistedName, kindProcess); err != nil {
+	}
+	backups := make(map[string]programFileBackup, len(bases))
+	for _, base := range bases {
+		if backups[base], err = r.backupProgramFile(base); err != nil {
 			writeJSON(c, http.StatusInternalServerError, errorResp{Error: err.Error()})
 			return
 		}
 	}
 
-	if selector.name != "" {
-		_, err = r.mgr.UnregisterInstances(selector.name, selector.wait)
-	} else if selector.base != "" {
-		err = r.mgr.UnregisterAll(selector.base, selector.wait)
-	} else {
-		err = r.mgr.UnregisterAll(selector.wild, selector.wait)
+	code := http.StatusInternalServerError
+	for _, base := range bases {
+		if err = r.removeProgramFile(base, kindProcess); err != nil {
+			break
+		}
 	}
-
+	if err == nil {
+		code = http.StatusBadRequest
+		err = r.mgr.UnregisterBases(bases, selector.wait)
+	}
 	if err != nil {
-		if persistedName != "" {
-			if restoreErr := r.restoreProgramFile(persistedName, backup); restoreErr != nil {
-				writeJSON(c, http.StatusInternalServerError, errorResp{Error: fmt.Sprintf("%v; persistence rollback failed: %v", err, restoreErr)})
-				return
+		// What is still registered keeps its file.
+		for _, base := range bases {
+			if _, gone := r.mgr.ProcessBase(base); gone != nil {
+				continue
+			}
+			if restoreErr := r.restoreProgramFile(base, backups[base]); restoreErr != nil {
+				code = http.StatusInternalServerError
+				err = fmt.Errorf("%w; persistence rollback failed: %w", err, restoreErr)
 			}
 		}
-		writeJSON(c, http.StatusBadRequest, errorResp{Error: err.Error()})
+		writeJSON(c, code, errorResp{Error: err.Error()})
 		return
 	}
 
 	writeJSON(c, http.StatusOK, okResp{OK: true})
+}
+
+// basesToUnregister returns the base names a selector means. A process is always
+// unregistered with all of its instances, as they share one program file.
+func (r *Router) basesToUnregister(s *processSelector) ([]string, error) {
+	switch {
+	case s.name != "":
+		base, err := r.mgr.ProcessBase(s.name)
+		return []string{base}, err
+	case s.wild != "":
+		return r.mgr.ProcessBases(s.wild), nil
+	}
+	if bases := r.mgr.ProcessBases(s.base); len(bases) > 0 {
+		return bases, nil
+	}
+	return []string{s.base}, nil // not registered, but it may have a program file
 }
 
 // removeProgramFile deletes the program file of an entry, if it has one. A file
