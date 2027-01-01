@@ -43,6 +43,7 @@ func main() {
 
 	// Use provisr as usual.
 	mgr := provisr.New()
+	mgr.SetObservers(provisr.MetricsObserver())
 
 	// Start a couple of short-lived demo processes to generate some metrics.
 	if err := mgr.Register(provisr.Spec{Name: "metrics-add-a", Command: "sleep 1"}); err != nil {

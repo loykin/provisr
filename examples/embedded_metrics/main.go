@@ -21,6 +21,7 @@ func main() {
 	}()
 
 	mgr := provisr.New()
+	mgr.SetObservers(provisr.MetricsObserver())
 	// Start a small process
 	spec := provisr.Spec{Name: "metrics-demo", Command: "sleep 2"}
 	if err := mgr.Register(spec); err != nil {

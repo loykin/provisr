@@ -27,12 +27,12 @@ That makes it a better fit for app-level workers, AI/ML inference processes, bat
 # CLI binary
 go install github.com/loykin/provisr/cmd/provisr@latest
 
-# Library — lightweight core module
-go get github.com/loykin/provisr/core
-
-# Library — full module (HTTP API, auth, history)
+# Library
 go get github.com/loykin/provisr
 ```
+
+Building needs Go 1.26 or newer. The web UI is part of the repository in built
+form, so Node.js is only needed to change it (see [frontend/README.md](frontend/README.md)).
 
 ## Features
 
@@ -42,7 +42,7 @@ go get github.com/loykin/provisr
 - **Job execution**: Kubernetes-style Jobs for one-time tasks with parallelism and retry logic
 - **Process dependencies**: Start required processes before their dependents
 - **Cron scheduling**: Kubernetes-style CronJobs for recurring tasks
-- **Process groups**: Manage related processes together with scaling support
+- **Process groups**: Manage related processes together
 - **HTTP API**: RESTful API with JSON I/O, embeddable in Gin/Echo applications
 - **Web UI**: Single-page app served at `/ui`, embedded in the same binary — manage processes, jobs, cronjobs, and groups without a separate deploy
 - **Metrics**: Prometheus metrics for monitoring processes, jobs, and cronjobs
@@ -57,6 +57,10 @@ go get github.com/loykin/provisr
 separate frontend deploy. Manage processes, jobs, cronjobs, groups, and users
 from the browser; everything goes through the same HTTP API described below.
 
+With authentication enabled, the first visit asks for the name and password of
+the first administrator. The dark mode follows the system until it is switched in
+the sidebar.
+
 ![provisr Processes page](docs/images/ui-processes.png)
 
 ## Using as a Library
@@ -64,8 +68,8 @@ from the browser; everything goes through the same HTTP API described below.
 provisr exposes separate packages so applications can keep the compiled
 dependency graph appropriate to their use case:
 
-| Module | Use case | Extra deps |
-|--------|----------|------------|
+| Package | Use case | Extra deps |
+|---------|----------|------------|
 | `github.com/loykin/provisr/core` | Embed process/job control only | cron, gopsutil |
 | `github.com/loykin/provisr` | Full orchestrator (HTTP API, auth, config, history) | gin, jwt, sqlite, postgres, ClickHouse, OpenSearch |
 
@@ -75,12 +79,10 @@ dependency graph appropriate to their use case:
 import "github.com/loykin/provisr/core"
 
 mgr := core.New()
-mgr.Register(core.Spec{Name: "notebook", Command: "jupyter notebook --no-browser"})
-mgr.Start("notebook")
-```
+defer mgr.Shutdown()
 
-```shell
-go get github.com/loykin/provisr/core
+// Registers the process and starts it.
+err := mgr.Register(core.Spec{Name: "notebook", Command: "jupyter notebook --no-browser"})
 ```
 
 ### Full orchestrator
@@ -92,9 +94,8 @@ mgr := provisr.New()
 // HTTP API, config loading, history backends, auth — all available
 ```
 
-```shell
-go get github.com/loykin/provisr
-```
+Both are packages of one module. Go only compiles the dependencies of the
+packages that are imported.
 
 ## Quick Start
 
@@ -116,8 +117,8 @@ provisr start --name demo
 # Start daemon with configuration file
 provisr serve config/config.toml
 
-# Login with admin credentials
-provisr login --username admin  # Password will be prompted securely
+# Create the first administrator at http://localhost:8080/ui, then log in
+provisr login --username admin --password secret
 
 # Manage process groups
 provisr group-start --group backend
@@ -126,16 +127,22 @@ provisr group-stop --group backend
 
 ### Process Registration
 
-```shell
-# Register processes
-provisr register --name web --command "python app.py" --work-dir /app
-provisr register-file --file ./process-config.json
+Without `--api-url` these commands only write or remove a file in the programs
+directory; the daemon reads it at its next start. `--config` names the config
+file that the directory belongs to (default: `config.toml` in the current
+directory). With `--api-url` they apply to the running daemon at once.
 
-# Remote registration
+```shell
+# Write a program file
+provisr register --config config/config.toml --name web --command "python app.py" --work-dir /app
+provisr register-file --config config/config.toml --file ./process-config.json
+
+# Register with a running daemon
 provisr register --name api --command "./server" --api-url http://remote:8080/api
 
-# Remove processes
-provisr unregister --name web
+# Remove them again
+provisr unregister --config config/config.toml --name web
+provisr unregister --name api --api-url http://remote:8080/api
 ```
 
 ## Testing
@@ -158,23 +165,39 @@ make test-integration
 ./scripts/simple-test.sh
 ```
 
-### All Tests (CI)
+### All Tests
 
 ```shell
-# Run all tests including unit and integration
+# Unit tests, examples and integration tests
 make test
-# or for full CI pipeline
+# the same after downloading the dependencies
 make ci
 ```
+
+The tests of the web UI are described in [frontend/README.md](frontend/README.md).
 
 ## HTTP API
 
 ### Endpoints
 
-- `POST /api/register` - Persist, register, and start a process from a JSON spec
-- `POST /api/start` - Start an existing process (query: name)
-- `GET /api/status` - Get process status (query: name, base, or wildcard)
-- `POST /api/stop` - Stop processes (query: name, base, or wildcard)
+| Endpoint | Purpose |
+|----------|---------|
+| `POST /api/register` | Persist, register, and start a process from a JSON spec |
+| `POST /api/update` | Replace the spec of a process and restart it |
+| `POST /api/start`, `/stop`, `/unregister` | Act on processes (query: `name`, `base`, or `wildcard`; optional `wait=10s`) |
+| `GET /api/status` | Process status (query: `name`, `base`, or `wildcard`) |
+| `GET /api/processes/:name/spec`, `/logs` | Spec and recent output of a process |
+| `GET /api/groups`, `GET /api/group/status`, `POST /api/group/start`, `/stop` | Groups (query: `group`) |
+| `GET`, `POST /api/jobs`; `GET`, `POST`, `DELETE /api/jobs/:name` | List, create, read, update, delete jobs |
+| `GET`, `POST /api/cronjobs`; `GET`, `POST`, `DELETE /api/cronjobs/:name` | The same for cronjobs |
+| `POST /api/cronjobs/:name/suspend`, `/resume`, `/trigger`; `GET .../history` | Control a cronjob, list its runs |
+| `GET /api/history` | Process events from the primary history store, if history is enabled |
+| `GET /api/metrics`, `/metrics/history`, `/metrics/group` | CPU and memory of processes, if process metrics are enabled |
+| `POST /api/auth/login`, `/auth/bootstrap`; `/api/auth/users` | Log in, first administrator, users |
+
+Specs have the same fields as in the config file, with two differences in JSON:
+durations such as `start_duration` or the `timeout` of a hook are numbers of
+nanoseconds, and log settings are `{"log": {"file": {"dir": ..., "stdoutPath": ...}}}`.
 
 ### Examples
 
@@ -182,11 +205,12 @@ make ci
 # Register and start multiple instances
 curl -X POST localhost:8080/api/register \
   -H 'Content-Type: application/json' \
-  -d '{"name":"demo","command":"echo hello","instances":2}'
+  -d '{"name":"demo","command":"sleep 60","instances":2}'
 
-# Stop and start an existing process
-curl -X POST 'localhost:8080/api/stop?name=demo'
-curl -X POST 'localhost:8080/api/start?name=demo'
+# Stop and start one instance, or all of them
+curl -X POST 'localhost:8080/api/stop?name=demo-1'
+curl -X POST 'localhost:8080/api/start?name=demo-1'
+curl -X POST 'localhost:8080/api/stop?base=demo'
 
 # Check status
 curl 'localhost:8080/api/status?base=demo'
@@ -198,6 +222,8 @@ curl -X POST 'localhost:8080/api/stop?wildcard=demo-*'
 ### Server Configuration
 
 ```toml
+pid_dir = "./run"  # required: where the PID files of the processes go
+
 [server]
 listen = ":8080"
 base_path = "/api"
@@ -241,7 +267,7 @@ path = "auth.db"
 migrate = true
 ```
 
-Create the first administrator through `POST /api/auth/bootstrap`; credentials
+Create the first administrator in the web UI or through `POST /api/auth/bootstrap`; credentials
 are not stored in the config file.
 
 ### CLI Session Management
@@ -271,11 +297,15 @@ provisr logout
 
 ```shell
 # Create users
-provisr auth user create --username=operator --password=secret --roles=operator
+provisr auth user create --config config/config.toml --username=operator --password=secret --roles=operator
 
 # List users
-provisr auth user list
+provisr auth user list --config config/config.toml
 ```
+
+These commands open the auth store of the config file directly. Without
+`--config` they use `auth.db` in the current directory. See
+[docs/AUTH.md](docs/AUTH.md) for roles and PostgreSQL.
 
 ### HTTP API Authentication
 
@@ -293,9 +323,10 @@ curl -H "Authorization: Bearer <jwt-token>" http://localhost:8080/api/status
 ### Session Security
 
 - Sessions stored in `~/.provisr/session.json` with 0600 permissions
-- Automatic token expiration and cleanup
-- Server URL validation prevents token reuse on wrong servers
-- Support for multiple server sessions (logout and login to switch)
+- An expired session is removed when it is used
+- One session at a time: a login to another server replaces it
+- The session also names the server that commands without `--api-url` talk to. Its
+  token is sent to whatever `--api-url` names, so only name servers you trust
 
 ## Authentication Storage
 
@@ -362,9 +393,10 @@ its port is taken, it starts no process at all.
 The port is open from the beginning, but requests are answered only once all
 processes were started. Allow for `start_duration` and `pre_start` hooks in the
 timeout of a health check.
-Those, and processes left behind by a crash of provisr, are found again through
-their PID file at the next start. The exit code of such a process is unknown,
-and on Windows its children are not stopped with it.
+
+Detached processes, and processes left behind by a crash of provisr, are found
+again through their PID file at the next start. The exit code of such a process
+is unknown, and on Windows its children are not stopped with it.
 
 A child that moves to another process group or session (Unix), or that breaks
 away from its job object (Windows), is out of reach of provisr.
@@ -372,7 +404,22 @@ away from its job object (Windows), is out of reach of provisr.
 A process that ended and waits to be started again has the state `restarting`.
 Stopping it cancels the restart.
 
-### History Delivery
+### History
+
+Starts and ends of processes can be written to SQLite, PostgreSQL, ClickHouse and
+OpenSearch. Every enabled store gets them, and the web UI and `GET /api/history`
+read from the `primary` one:
+
+```toml
+[history]
+enabled = true
+primary = "sqlite"
+
+[history.stores.sqlite]
+enabled = true
+dsn = "provisr-history.db"
+retention = "720h"
+```
 
 History stores never delay a process. Each store has a queue of 1024 events of
 its own. Events are lost, with a warning in the log, when a store falls further
@@ -382,8 +429,8 @@ has not caught up 5 seconds after `provisr serve` stopped its processes.
 ### Multiple Instances
 
 With `instances = 3` the process `web` runs as `web-1`, `web-2` and `web-3`. Each
-one has files of its own: `web.pid` becomes `web-1.pid`, and a `stdout_path` of
-`out.log` becomes `out-1.log`.
+one has files of its own: `web.pid` becomes `web-1.pid`, and a log file set with
+`stdout = "out.log"` becomes `out-1.log`.
 
 In the HTTP API, `base=web` means exactly these instances. Use a pattern such as
 `wildcard=web*` for everything that starts with `web`. The same holds for
@@ -463,7 +510,8 @@ Jobs are used for one-time task execution with support for:
 | Field                        | Type     | Description                                       |
 |------------------------------|----------|---------------------------------------------------|
 | `name`                       | string   | Job name (required)                               |
-| `command`                    | string   | Command to execute (required)                     |
+| `command`                    | string   | Command to execute (this or `args` is required)   |
+| `args`                       | []string | The same as a list, run without a shell           |
 | `work_dir`                   | string   | Working directory                                 |
 | `env`                        | []string | Environment variables                             |
 | `parallelism`                | int32    | Number of parallel instances (default: 1)         |
@@ -482,6 +530,7 @@ more than `backoff_limit` runs have failed.
 A job is finished once all of its processes have ended, also when it is deleted
 or exceeds its deadline. With `ttl_seconds_after_finished` it then disappears
 from the list after that time.
+
 ### CronJobs
 
 CronJobs schedule Jobs to run periodically with support for:
@@ -705,7 +754,8 @@ CronJobs support two levels of lifecycle hooks:
 1. **CronJob-level hooks**: Applied to every scheduled job execution
 2. **JobTemplate hooks**: Defined in the job template
 
-Hooks are merged when a job is created, with CronJob-level hooks taking precedence.
+Both run. Before a start or stop the hooks of the CronJob come first, afterwards
+those of the job template. They run for every process of the job.
 
 ```toml
 type = "cronjob"
@@ -764,8 +814,8 @@ func main() {
         Lifecycle: provisr.LifecycleHooks{
             PreStart: []provisr.Hook{
                 {
-                    Name:        "setup-env",
-                    Command:     "source /app/setup.sh",
+                    Name:        "prepare",
+                    Command:     "/app/prepare.sh",
                     FailureMode: provisr.FailureModeFail,
                     RunMode:     provisr.RunModeBlocking,
                     Timeout:     30 * time.Second,
@@ -799,11 +849,10 @@ func main() {
         },
     }
 
-    if err := mgr.Register(spec); err != nil {
-        panic(err)
-    }
+    defer func() { _ = mgr.Shutdown() }()
 
-    if err := mgr.Start("web-app"); err != nil {
+    // Registers the process and starts it.
+    if err := mgr.Register(spec); err != nil {
         panic(err)
     }
 }
@@ -812,10 +861,10 @@ func main() {
 ### Security Considerations
 
 - **Working-directory validation**: Hook work directories reject `..` traversal
-- **Environment isolation**: Hooks run with the same environment as the main process
-- **Timeout enforcement**: All hooks have configurable timeouts to prevent hanging
-- **Failure isolation**: Hook failures don't affect other hooks (except in fail mode)
-- **Logging**: All hook executions are logged with detailed status information
+- **Environment**: Hooks see all variables of their process, secrets included. What a hook exports does not reach the process
+- **Timeout enforcement**: A hook is stopped with its children when its timeout is over
+- **Failures**: A hook that fails in mode `fail` or `retry` also skips the hooks after it
+- **Logging**: The start of every hook and every failure are logged
 
 ## TLS Configuration
 
@@ -860,22 +909,24 @@ key_file = "/etc/ssl/private/provisr.key"
 [server.tls]
 enabled = true
 dir = "/etc/provisr/tls"
-# Looks for tls.crt, tls.key, and tls_ca.crt in the directory
+# Looks for tls.crt and tls.key in the directory
 ```
 
 ### Client TLS Configuration
 
 ```go
-// Basic HTTPS client
+import "github.com/loykin/provisr/pkg/client"
+
+// Basic HTTPS client, for https://localhost:8080/api
 config := client.DefaultTLSConfig()
 c := client.New(config)
 
 // Insecure client (skip verification - development only)
-config := client.InsecureConfig()
-c := client.New(config)
+config = client.InsecureConfig()
+c = client.New(config)
 
 // Custom TLS client with CA certificate
-config := client.Config{
+config = client.Config{
     BaseURL: "https://provisr.example.com:8443/api",
     TLS: &client.TLSClientConfig{
         Enabled:    true,
@@ -884,7 +935,7 @@ config := client.Config{
         SkipVerify: false,
     },
 }
-c := client.New(config)
+c = client.New(config)
 ```
 
 ### TLS Configuration Priority
@@ -898,7 +949,7 @@ c := client.New(config)
 - **Development**: Use `auto_generate = true` for quick setup with self-signed certificates
 - **Production**: Always use certificates from a trusted CA
 - **File Permissions**: Ensure private keys have restrictive permissions (0600)
-- **TLS Versions**: Supports TLS 1.2 and 1.3 (1.3 is default)
+- **TLS Versions**: TLS 1.3 only, unless `min_version = "1.2"` is set
 
 ## Embedding
 
@@ -909,19 +960,23 @@ import "github.com/loykin/provisr"
 
 mgr := provisr.New()
 
-// Basic integration - register all endpoints under a Gin router group
+// Either register all process and group endpoints under a Gin router group ...
 endpoints := provisr.NewAPIEndpoints(mgr, "/api")
 endpoints.RegisterAll(r.Group("/api"))
 
-// Individual endpoints with custom middleware
+// ... or only some of them, with middleware of your own ...
 apiGroup := r.Group("/api")
 apiGroup.GET("/status", loggingMiddleware(), endpoints.StatusHandler())
 apiGroup.POST("/start", authMiddleware(), endpoints.StartHandler())
 
-// Or mount as a plain net/http handler (works with Echo, stdlib mux, etc.)
+// ... or mount all of them as a plain net/http handler (works with Echo, stdlib mux, etc.)
 router := provisr.NewRouter(mgr, "/api")
 http.Handle("/api/", router.Handler())
 ```
+
+None of these checks who is calling: put your own authentication in front.
+
+See `examples/embedded_http_gin` and `examples/embedded_http_echo` for complete examples.
 
 ### Output Streaming
 
@@ -944,15 +999,27 @@ mgr.Register(provisr.Spec{
 go io.Copy(os.Stdout, pr)
 ```
 
-See `examples/embedded_http_gin` and `examples/embedded_http_echo` for complete examples.
-
 ## Metrics
 
-Prometheus metrics for processes, jobs, and cronjobs:
+`provisr serve` exposes Prometheus metrics for processes, jobs, and cronjobs on a
+port of their own, and can record CPU and memory of the processes:
+
+```toml
+[metrics]
+enabled = true
+listen = ":9090"
+
+[metrics.process_metrics]
+enabled = true
+interval = "5s"
+```
+
+In a program of your own:
 
 ```go
-// Enable metrics
-provisr.RegisterMetricsDefault()
+// Register the metrics and have the manager report to them
+err := provisr.RegisterMetricsDefault()
+mgr.SetObservers(provisr.MetricsObserver())
 
 // Serve metrics endpoint
 go provisr.ServeMetrics(":9090")
@@ -992,7 +1059,7 @@ See the `examples/` directory for complete implementations.
 - **Logs**: Written to `<log.dir>/<name>.stdout.log` and `<log.dir>/<name>.stderr.log`
 - **Config**: Main config typically `config/config.toml`, programs directory for individual process files
 
-Paths must be absolute when using HTTP API. File rotation is handled automatically with configurable limits.
+Relative paths in a config file are relative to that file; in the HTTP API paths must be absolute. Log files are rotated, with configurable limits.
 
 ## Security
 

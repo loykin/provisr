@@ -42,7 +42,7 @@ make test-integration  # Uses simple-test.sh
 
 ## Requirements
 
-- Go 1.21+
+- Go 1.26+
 - `curl` command available
 - Port 9999 available (simple-test.sh)
 - Port 8081 available (test-integration.sh)

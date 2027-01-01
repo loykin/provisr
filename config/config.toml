@@ -1,5 +1,5 @@
 # provisr sample configuration (TOML)
-# You can run:  provisr -config config/config.toml
+# You can run:  provisr serve config/config.toml
 # This file demonstrates all supported fields.
 
 # Global environment for all processes
